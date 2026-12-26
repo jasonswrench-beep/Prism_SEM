@@ -18,6 +18,7 @@ pub mod matrix;
 pub mod mcmc;
 pub mod model;
 pub mod ordinal;
+pub mod reliability;
 pub mod residuals;
 pub mod robust;
 pub mod syntax;
@@ -1382,86 +1383,8 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
         b.tables.push(Table { id: "r2".into(), title: "Variance explained (R²)".into(), columns, rows: r2_rows, footnotes: Vec::new() });
     }
 
-    // Reliability and validity: composite reliability (omega) and AVE from the observed variances, and the
-    // heterotrait-monotrait ratio, as semTools computes them (compRelSEM, AVE and htmt with their defaults).
-    if spec.reliability && !multi && pr.ordinal.is_none() {
-        if let Some(im) = model.implied_full(0, &th) {
-            let s = &pr.h1.cov[0];
-            let p = model.p();
-            let mut sets: Vec<(String, Vec<usize>)> = Vec::new();
-            let mut rel_rows = Vec::new();
-            for (li, name) in model.lat.iter().enumerate() {
-                let f = p + li;
-                let ind: Vec<(usize, f64)> = model.params.iter().filter(|q| q.op == "=~" && q.j == f && q.i < p).map(|q| (q.i, q.value)).collect();
-                if ind.len() < 2 {
-                    continue;
-                }
-                // A factor whose loadings are all fixed (a growth model's intercept and slope) describes change, not a
-                // measured construct: composite reliability, AVE and HTMT mean nothing for it (PS-151).
-                if spec.growth || model.params.iter().filter(|q| q.op == "=~" && q.j == f && q.i < p).all(|q| q.free.is_none()) {
-                    continue;
-                }
-                let vf = im.full[f][f];
-                let sum_l: f64 = ind.iter().map(|x| x.1).sum();
-                let total: f64 = ind.iter().map(|&(i, _)| ind.iter().map(|&(j, _)| s[i][j]).sum::<f64>()).sum();
-                let omega = sum_l * sum_l * vf / total;
-                let ave = ind.iter().map(|x| x.1 * x.1).sum::<f64>() * vf / ind.iter().map(|&(i, _)| s[i][i]).sum::<f64>();
-                set(&mut b, format!("rel.omega.{name}"), omega);
-                set(&mut b, format!("rel.ave.{name}"), ave);
-                rel_rows.push(vec![text(name.clone()), num(omega, 3), num(ave, 3), num(ave.sqrt(), 3)]);
-                sets.push((name.clone(), ind.iter().map(|x| x.0).collect()));
-            }
-            if !rel_rows.is_empty() {
-                b.tables.push(Table {
-                    id: "reliability".into(),
-                    title: "Composite reliability and convergent validity".into(),
-                    columns: vec!["Factor".into(), "Composite reliability (ω)".into(), "AVE".into(), "√AVE".into()],
-                    rows: rel_rows,
-                    footnotes: vec!["ω = (Σλ)²·Var(factor) / the variance of the sum of the indicators (observed); AVE (average variance extracted) = Σλ²·Var(factor) / the sum of the indicators' observed variances, as semTools' compRelSEM and AVE. Common guidelines: ω ≥ .70 and AVE ≥ .50 (Fornell & Larcker, 1981); discriminant validity when √AVE exceeds the factor's correlations with other factors.".into()],
-                });
-            }
-            if sets.len() >= 2 {
-                let r = |i: usize, j: usize| (s[i][j] / (s[i][i] * s[j][j]).sqrt()).abs();
-                let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-                let gmean = |v: &[f64]| (v.iter().map(|x| x.ln()).sum::<f64>() / v.len() as f64).exp();
-                let within = |set: &[usize]| -> Vec<f64> {
-                    let mut v = Vec::new();
-                    for (a, &i) in set.iter().enumerate() {
-                        for &j in &set[a + 1..] {
-                            v.push(r(i, j));
-                        }
-                    }
-                    v
-                };
-                let mut rows = Vec::new();
-                for (a, (na, ia)) in sets.iter().enumerate() {
-                    let mut row = vec![text(na.clone())];
-                    for (nb, ib) in sets.iter().take(a) {
-                        let hetero: Vec<f64> = ib.iter().flat_map(|&i| ia.iter().map(move |&j| (i, j))).map(|(i, j)| r(i, j)).collect();
-                        let (wa, wb) = (within(ia), within(ib));
-                        let htmt = mean(&hetero) / (mean(&wa) * mean(&wb)).sqrt();
-                        let htmt2 = gmean(&hetero) / (gmean(&wa) * gmean(&wb)).sqrt();
-                        set(&mut b, format!("rel.htmt.{nb}.{na}"), htmt);
-                        set(&mut b, format!("rel.htmt2.{nb}.{na}"), htmt2);
-                        row.push(text(format!("{} ({})", crate::apa::no_leading_zero(htmt2, 2), crate::apa::no_leading_zero(htmt, 2))));
-                    }
-                    row.push(text("—"));
-                    while row.len() < sets.len() + 1 {
-                        row.push(text(""));
-                    }
-                    rows.push(row);
-                }
-                let mut columns = vec!["Factor".to_string()];
-                columns.extend(sets.iter().map(|x| x.0.clone()));
-                b.tables.push(Table {
-                    id: "htmt".into(),
-                    title: "Discriminant validity: heterotrait-monotrait ratios".into(),
-                    columns,
-                    rows,
-                    footnotes: vec!["HTMT2 (geometric means; Roemer, Schuberth & Henseler, 2021), with the original HTMT (arithmetic means; Henseler, Ringle & Sarstedt, 2015) in parentheses, from the absolute correlations of the indicators. Values below .85 (or .90 for conceptually close factors) suggest discriminant validity.".into()],
-                });
-            }
-        }
+    if spec.reliability {
+        reliability::tables(&mut b, &model, pr, &th, spec, &glabel);
     }
 
     // Modification indices.

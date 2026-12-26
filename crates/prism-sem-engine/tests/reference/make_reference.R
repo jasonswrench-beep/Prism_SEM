@@ -1,6 +1,6 @@
 # Fits every model in cases.json with lavaan and writes reference.json: the values tests/lavaan.rs compares the engine
 # with. Run from this folder, after make_data.R: Rscript make_reference.R
-# Needs lavaan 0.7 or later: 0.6 gives other standard errors with ordinal data and with constraints across groups.
+# Needs semTools, and lavaan 0.7 or later: 0.6 gives other standard errors with ordinal data and with constraints across groups.
 stopifnot(packageVersion("lavaan") >= "0.7")
 library(lavaan)
 cases <- jsonlite::fromJSON("cases.json", simplifyVector = FALSE)
@@ -156,6 +156,12 @@ for (est in c("ML", "MLR", "MLM")) {
   compared[[tolower(est)]] <- lapply(2:3, function(k) { l <- lavTestLRT(fits[[k - 1]], fits[[k]], method = if (est == "ML") "default" else "satorra.bentler.2001"); list(chisq = l[2, "Chisq diff"], df = l[2, "Df diff"], p = l[2, "Pr(>Chisq)"]) })
 }
 
+compared$wlsmv <- local({
+  fit <- function(m) { a <- list(model = m, data = o, ordered = TRUE, estimator = "WLSMV", control = tight, optim.force.converged = TRUE); polish_ls("sem", a, do.call("sem", a)) }
+  l <- lavTestLRT(fit(three), fit(paste0(three, "\nvisual ~~ 0*speed\nverbal ~~ 0*speed")))
+  list(chisq = l[2, "Chisq diff"], df = l[2, "Df diff"], p = l[2, "Pr(>Chisq)"])
+})
+
 # The same model from cases and from their covariance matrix, or correlations with standard deviations.
 v <- paste0("w", 1:9)
 S <- cov(d[v])
@@ -175,10 +181,27 @@ far <- which(pchisq(d2, p, lower.tail = FALSE) < .001); far <- far[order(-d2[far
 screening <- list(skewness = lapply(k, g1), kurtosis = lapply(k, g2), b1 = b1, b1_p = pchisq(n * b1 / 6, p * (p + 1) * (p + 2) / 6, lower.tail = FALSE), b2 = b2,
   z = (b2 - p * (p + 2)) / sqrt(8 * p * (p + 2) / n), outlier_rows = as.list(unname(far)), outlier_d2 = as.list(unname(d2[far])))
 
+# Reliability, by semTools where it has the measure and by the textbook formulas in base R where it doesn't.
+suppressMessages(library(semTools))
+quiet <- function(x) unlist(lapply(x, as.numeric))
+rel <- list()
+fo <- cfa(three, o, ordered = TRUE)
+rel$ordinal <- list(omega = as.list(quiet(compRelSEM(fo))), ave = as.list(AVE(fo)), htmt = htmt(three, o, ordered = paste0("w", 1:9), htmt2 = FALSE)["verbal", "visual"])
+fg <- cfa(three, d, group = "site")
+rel$groups <- lapply(compRelSEM(fg), function(x) x[["South"]])
+bif <- "g =~ i1 + i2 + i3 + i4 + i5 + i6 + i7 + i8 + i9\nh1 =~ i1 + i2 + i3\nh2 =~ i4 + i5 + i6\nh3 =~ i7 + i8 + i9"
+fb <- cfa(bif, read.csv("bifactor.csv"), std.lv = TRUE, orthogonal = TRUE, control = tight)
+L <- lavInspect(fb, "est")$lambda; Sb <- cov.wt(read.csv("bifactor.csv"), method = "ML")$cov[rownames(L), rownames(L)]
+st <- lavInspect(fb, "std")$lambda
+rel$bifactor <- list(omega = sum(L %*% t(L)) / sum(Sb), omega_h = sum(L[, 1])^2 / sum(Sb), ecv = sum(st[, 1]^2) / sum(st^2), puc = 27 / 36, h1 = sum(L[1:3, ] %*% t(L[1:3, ])) / sum(Sb[1:3, 1:3]), h1_general = sum(L[1:3, 1])^2 / sum(Sb[1:3, 1:3]))
+fs <- cfa(paste0(three, "\nability =~ visual + verbal + speed"), d, control = tight)
+e <- lavInspect(fs, "est"); L <- e$lambda[, 1:3]; G <- e$beta[1:3, 4]; Sd <- cov.wt(d[rownames(L)], method = "ML")$cov
+rel$second_order <- list(omega = sum(L %*% (G %*% t(G) * e$psi[4, 4] + e$psi[1:3, 1:3]) %*% t(L)) / sum(Sd), omega_h = sum(L %*% G)^2 * e$psi[4, 4] / sum(Sd))
+
 # A Monte Carlo interval of an indirect effect, from two million draws.
 med <- sem("m ~ a*x + w\ny ~ b*m + c*x\nab := a*b", read.csv("paths.csv"), control = tight, optim.force.converged = TRUE)
 V <- vcov(med)[c("a", "b"), c("a", "b")]; set.seed(1)
 D <- matrix(rnorm(4e6), ncol = 2) %*% chol(V)
 mc <- as.list(unname(quantile((D[, 1] + coef(med)[["a"]]) * (D[, 2] + coef(med)[["b"]]), c(.025, .975))))
 
-writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, ordinal_scores = ordinal_scores, compared = compared, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")
+writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, ordinal_scores = ordinal_scores, reliability = rel, compared = compared, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")

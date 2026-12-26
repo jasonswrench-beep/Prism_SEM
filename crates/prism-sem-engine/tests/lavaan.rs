@@ -184,6 +184,31 @@ fn ordinal_invariance_agrees_with_lavaan() {
 }
 
 #[test]
+fn reliability_agrees_with_r() {
+    let r = &read("reference.json")["reliability"];
+    let run = |file: &str, s: Value| sem::run(&data(file), &spec(s)).unwrap();
+    let b = run("factors_ordinal.csv", serde_json::json!({ "model": THREE, "estimator": "wlsmv" }));
+    for f in ["visual", "verbal", "speed"] {
+        near(f, b.number(&format!("rel.omega.{f}")).unwrap(), &r["ordinal"]["omega"][f], 1e-5);
+        near(f, b.number(&format!("rel.ave.{f}")).unwrap(), &r["ordinal"]["ave"][f], 1e-5);
+    }
+    near("htmt", b.number("rel.htmt.visual.verbal").unwrap(), &r["ordinal"]["htmt"], 1e-5);
+    let b = run("factors.csv", serde_json::json!({ "model": THREE, "group": "site" }));
+    near("a group", b.number("rel.omega.South:speed").unwrap(), &r["groups"]["speed"], 1e-5);
+    let cases = read("cases.json");
+    let case = |id: &str| cases.as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["spec"].clone();
+    let b = run("bifactor.csv", case("bifactor"));
+    for (got, want) in [("g.omega", "omega"), ("g.omega_h", "omega_h"), ("g.ecv", "ecv"), ("g.puc", "puc"), ("h1.omega", "h1"), ("h1.omega_h", "h1_general")] {
+        near(got, b.number(&format!("general.{got}")).unwrap(), &r["bifactor"][want], 1e-5);
+    }
+    let b = run("factors.csv", case("higher_order"));
+    assert_eq!(b.text("general.kind"), Some("second-order"));
+    for f in ["omega", "omega_h"] {
+        near(f, b.number(&format!("general.g.{f}")).unwrap(), &r["second_order"][f], 1e-5);
+    }
+}
+
+#[test]
 fn model_comparisons_agree_with_lavaan() {
     let (ds, r) = (data("factors.csv"), read("reference.json"));
     let nested = [THREE.to_string(), format!("{THREE}\nvisual ~~ 0*speed"), format!("{THREE}\nvisual ~~ 0*speed\nverbal ~~ 0*speed\nw4 ~~ v*w4\nw6 ~~ v*w6")];
@@ -191,7 +216,7 @@ fn model_comparisons_agree_with_lavaan() {
     for est in ["ml", "mlr", "mlm"] {
         let fits: Vec<_> = nested.iter().map(|m| fit(m, est)).collect();
         // The order they are given in doesn't matter.
-        let b = compare::run(&[("C".into(), &fits[2]), ("A".into(), &fits[0]), ("B".into(), &fits[1])]).unwrap();
+        let b = compare::run(&[("C".into(), &fits[2]), ("A".into(), &fits[0]), ("B".into(), &fits[1])], None).unwrap();
         assert_eq!(b.text("model.2.name"), Some("B"));
         for k in 0..2 {
             for f in ["chisq", "df", "p"] {
@@ -199,11 +224,19 @@ fn model_comparisons_agree_with_lavaan() {
             }
         }
     }
+    // With ordinal variables the test fits the models again, whatever order their variables come in.
+    let ds2 = data("factors_ordinal.csv");
+    let o = |m: &str| sem::run(&ds2, &spec(serde_json::json!({ "model": m, "estimator": "wlsmv" }))).unwrap();
+    let turned = "speed =~ w7 + w8 + w9\nverbal =~ w4 + w5 + w6\nvisual =~ w1 + w2 + w3\nvisual ~~ 0*speed\nverbal ~~ 0*speed";
+    let b = compare::run(&[("A".into(), &o(THREE)), ("B".into(), &o(turned))], Some(&ds2)).unwrap();
+    for f in ["chisq", "df", "p"] {
+        near(&format!("ordinal difference {f}"), b.number(&format!("diff.1.{f}")).unwrap(), &r["compared"]["wlsmv"][f], 0.5e-4);
+    }
     // Models of other variables, or fitted another way, get no test.
     let (a, other) = (fit(THREE, "ml"), fit("visual =~ w1 + w2 + w3 + w4", "ml"));
-    let b = compare::run(&[("A".into(), &a), ("B".into(), &other)]).unwrap();
+    let b = compare::run(&[("A".into(), &a), ("B".into(), &other)], None).unwrap();
     assert!(b.number("diff.1.chisq").is_none() && b.tables[0].footnotes[0].contains("can't be compared"));
-    let b = compare::run(&[("A".into(), &a), ("B".into(), &fit(&nested[1], "mlr"))]).unwrap();
+    let b = compare::run(&[("A".into(), &a), ("B".into(), &fit(&nested[1], "mlr"))], None).unwrap();
     assert!(b.number("diff.1.chisq").is_none());
 }
 

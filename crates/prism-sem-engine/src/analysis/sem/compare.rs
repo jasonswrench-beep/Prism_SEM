@@ -2,16 +2,46 @@
 
 use prismqda_stats::dist::chisq_sf;
 
-use super::METHOD_VERSION;
+use super::model::Model;
+use super::{core, ordinal, prepare, Spec, METHOD_VERSION};
+use crate::model::Dataset;
 use crate::analysis::common::{self, *};
 use crate::apa::no_leading_zero;
 use crate::error::{Error, Result};
 use crate::result::{ResultBundle, Table};
 
+fn plain_scaled(name: &str) -> String {
+    format!("{name}.scaled")
+}
+
+/// A model with ordinal variables, fitted again.
+struct Again {
+    model: Model,
+    theta: Vec<f64>,
+    chisq: f64,
+    samples: Vec<ordinal::Sample>,
+}
+
+impl Again {
+    fn names(&self) -> Vec<String> {
+        let mut n = ordinal::Layout::of(&self.model).names(&self.model);
+        n.sort();
+        n
+    }
+}
+
+fn refit(data: &Dataset, b: &ResultBundle) -> Option<Again> {
+    let spec: Spec = serde_json::from_value(b.settings.clone()).ok()?;
+    let pr = prepare(data, &spec).ok()?;
+    let c = core(&pr, &spec).ok()?;
+    Some(Again { chisq: c.m.chisq, theta: c.fit.theta, model: c.model, samples: pr.ordinal? })
+}
+
 pub const COMPARE: &str = "sem_compare";
 
-/// Compares fitted models, from the least to the most restricted. `models` are their names and results.
-pub fn run(models: &[(String, &ResultBundle)]) -> Result<ResultBundle> {
+/// Compares fitted models, from the least to the most restricted. `models` are their names and results. The difference
+/// test for ordinal variables needs the models themselves, not only their results, so they are fitted again to `data`.
+pub fn run(models: &[(String, &ResultBundle)], data: Option<&Dataset>) -> Result<ResultBundle> {
     if models.len() < 2 {
         return Err(Error::Invalid("Choose at least two estimated models to compare.".into()));
     }
@@ -25,6 +55,9 @@ pub fn run(models: &[(String, &ResultBundle)]) -> Result<ResultBundle> {
     // The log-likelihood of the unrestricted model depends only on the variables and the cases.
     let same = |a: &ResultBundle, b: &ResultBundle| a.cases.analyzed == b.cases.analyzed && (f(a, "unrestricted.logl") - f(b, "unrestricted.logl")).abs() <= 1e-6 * f(a, "unrestricted.logl").abs();
     let one_data = sorted.iter().all(|m| same(first, m.1));
+    let least_squares = sorted.iter().all(|m| m.1.text("estimator") == Some("WLSMV"));
+    let again: Vec<Again> = if least_squares { data.map_or(Vec::new(), |d| sorted.iter().map(|m| refit(d, m.1)).collect::<Option<_>>().unwrap_or_default()) } else { Vec::new() };
+    let one_data = one_data || again.len() == sorted.len() && again.iter().all(|a| a.samples.len() == again[0].samples.len() && a.names() == again[0].names() && a.samples.iter().zip(&again[0].samples).all(|(x, y)| x.n == y.n));
     let estimator = |b: &ResultBundle| b.settings.get("estimator").cloned().unwrap_or_default();
     let one_method = sorted.iter().all(|m| estimator(m.1) == estimator(first));
     let scaled = one_method && f(first, "chisq.scaling.factor").is_finite();
@@ -35,7 +68,7 @@ pub fn run(models: &[(String, &ResultBundle)]) -> Result<ResultBundle> {
         let key = format!("model.{}", k + 1);
         set_text(&mut b, format!("{key}.name"), name.clone());
         let robust = f(m, "chisq.scaling.factor").is_finite();
-        let pick = |plain: &str, corrected: &str| if robust && f(m, corrected).is_finite() { f(m, corrected) } else { f(m, plain) };
+        let pick = |plain: &str, corrected: &str| if robust && f(m, corrected).is_finite() { f(m, corrected) } else if robust && f(m, &plain_scaled(plain)).is_finite() { f(m, &plain_scaled(plain)) } else { f(m, plain) };
         let v = [f(m, "chisq"), f(m, "df"), pick("chisq", "chisq.scaled"), pick("cfi", "cfi.robust"), pick("tli", "tli.robust"), pick("rmsea", "rmsea.robust"), f(m, "srmr"), f(m, "aic"), f(m, "bic")];
         for (n, x) in ["chisq", "df", "shown", "cfi", "tli", "rmsea", "srmr", "aic", "bic"].iter().zip(v) {
             set(&mut b, format!("{key}.{n}"), x);
@@ -44,9 +77,9 @@ pub fn run(models: &[(String, &ResultBundle)]) -> Result<ResultBundle> {
         rows.push(vec![text(name.clone()), num(v[2], 2), num(v[1], 0), small(v[3]), small(v[4]), small(v[5]), small(v[6]), num(v[7], 1), num(v[8], 1)]);
     }
     set(&mut b, "models", sorted.len() as f64);
-    let mut notes = vec![if one_data { "Lower AIC and BIC are better.".to_string() } else { "These models were not fitted to the same variables and cases, so their χ², AIC and BIC can't be compared.".into() }];
+    let mut notes = vec![if one_data { if least_squares { "Weighted least squares has no likelihood, so there is no AIC or BIC.".to_string() } else { "Lower AIC and BIC are better.".to_string() } } else { "These models were not fitted to the same variables and cases, so their χ², AIC and BIC can't be compared.".into() }];
     if scaled {
-        notes.push("χ² is the scaled test; CFI, TLI and RMSEA are the robust ones.".into());
+        notes.push(if least_squares { "χ², CFI, TLI and RMSEA are the scaled ones." } else { "χ² is the scaled test; CFI, TLI and RMSEA are the robust ones." }.into());
     }
     b.tables.push(Table { id: "compare".into(), title: "Fit of the models".into(), columns: ["Model", "χ²", "df", "CFI", "TLI", "RMSEA", "SRMR", "AIC", "BIC"].map(String::from).to_vec(), rows, footnotes: notes });
 
@@ -62,7 +95,10 @@ pub fn run(models: &[(String, &ResultBundle)]) -> Result<ResultBundle> {
             }
             let plain = f(c, "chisq") - f(a, "chisq");
             // Satorra & Bentler (2001): the difference divided by its own scaling factor. A saturated model has none.
-            let d = if scaled {
+            let d = if least_squares {
+                let Some((x, _)) = again.get(k).zip(again.get(k + 1)).and_then(|(a, c)| ordinal::difference((&a.model, &a.theta, a.chisq), (&c.model, &c.theta, c.chisq), &a.samples)) else { continue };
+                x
+            } else if scaled {
                 let own = |b: &ResultBundle, df: f64| if df > 0.0 { df * f(b, "chisq.scaling.factor") } else { 0.0 };
                 plain / ((own(c, dc) - own(a, da)) / ddf)
             } else {
@@ -81,7 +117,7 @@ pub fn run(models: &[(String, &ResultBundle)]) -> Result<ResultBundle> {
         if !rows.is_empty() {
             let mut footnotes = vec![format!(
                 "{} A small p means the more restricted model fits worse. The test holds only when the more restricted model is a special case of the other, with some of its parameters fixed or held equal.",
-                if scaled { "Satorra-Bentler (2001) scaled χ² difference tests." } else { "χ² difference tests." }
+                if least_squares { "Scaled and shifted χ² difference tests (Satorra, 2000; Asparouhov & Muthén, 2010)." } else if scaled { "Satorra-Bentler (2001) scaled χ² difference tests." } else { "χ² difference tests." }
             )];
             if odd {
                 footnotes.push("A difference below zero has no p value: those models are not nested, or the scaled test can't be used for them.".into());
