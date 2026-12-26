@@ -15,12 +15,16 @@ pub struct Figure {
     pub alt: String,
 }
 
-/// The diagram of a fitted model with its estimates on the arrows, in the places the variables have now.
-pub fn of(text: &str, layout: &Layout, r: &ResultBundle, standardized: bool) -> Result<Figure, String> {
+/// The diagram of a fitted model with its estimates on the arrows, in the places the variables have now. A model of
+/// several groups has a diagram for each.
+pub fn of(text: &str, layout: &Layout, r: &ResultBundle, standardized: bool, group: Option<&str>) -> Result<Figure, String> {
     let mut d: Diagram = diagram::structure(text).map_err(|e| e.to_string())?;
     let mut values: BTreeMap<String, f64> = BTreeMap::new();
     for k in 1..=r.number("par.count").unwrap_or(0.0) as usize {
         let (Some(name), Some(v)) = (r.text(&format!("par.{k}.label")), r.number(&format!("par.{k}.{}", if standardized { "std" } else { "est" }))) else { continue };
+        if group.is_some() && r.text(&format!("par.{k}.group")).is_some_and(|g| Some(g) != group) {
+            continue;
+        }
         values.entry(name.to_string()).or_insert(v);
         // The covariances added by default are part of the model that was fitted, so they are drawn too.
         if let Some((a, b)) = name.split_once(" ~~ ").filter(|(a, b)| a != b) {
@@ -42,11 +46,16 @@ pub fn of(text: &str, layout: &Layout, r: &ResultBundle, standardized: bool) -> 
             Some((e.param(), show(*v)))
         })
         .collect();
-    let mut alt = diagram::alt_text(&d, &labels, "model");
+    let mut alt = diagram::alt_text(&d, &labels, &group.map_or("model".into(), |g| format!("model in the group {g}")));
     if !standardized {
         alt = alt.replace("Values are standardized estimates.", "Values are unstandardized estimates.");
     }
     Ok(Figure { svg: diagram::svg(&d, &labels, &alt), alt })
+}
+
+/// The names of the groups a model was fitted to; none for a model without groups.
+pub fn groups(r: &ResultBundle) -> Vec<String> {
+    (1..=r.number("groups").unwrap_or(0.0) as usize).filter_map(|g| r.text(&format!("group.{g}.label")).map(str::to_string)).collect()
 }
 
 /// The computer's own fonts (Arial on Windows). Where there is no Arial, another plain sans serif stands in.

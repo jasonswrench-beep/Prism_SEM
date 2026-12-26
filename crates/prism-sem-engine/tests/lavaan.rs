@@ -174,6 +174,8 @@ fn ordinal_invariance_agrees_with_lavaan() {
     for (name, want) in scores {
         near(name, b.number(&format!("score.scalar.{name}.South")).unwrap(), want, 0.5e-3);
     }
+    let strict = &r["strict_scores"]["w5~~w5"];
+    near("w5~~w5", b.number("score.strict.w5~~w5.South").unwrap(), strict, 0.5e-3);
     // Identifying the factors by their variances changes nothing but makes every loading testable.
     let c = run(THREE, serde_json::json!({ "std_lv": true }));
     assert!((b.number("step.4.dchisq").unwrap() - c.number("step.4.dchisq").unwrap()).abs() < 1e-5);

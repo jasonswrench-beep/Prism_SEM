@@ -45,7 +45,9 @@ polish_ls <- function(fun, a, f) {
     id <- pt$plabel[pt$free > 0]
     K <- diag(length(id))
     eq <- pt[pt$op == "==", ]
-    for (j in seq_len(nrow(eq))) { p <- match(eq$lhs[j], id); q <- match(eq$rhs[j], id); K[, p] <- K[, p] + K[, q]; K[, q] <- 0 }
+    at <- function(x) { p <- match(x, id); if (is.na(p)) match(x, pt$label[pt$free > 0]) else p }
+    # A parameter that equals a number stays where it is.
+    for (j in seq_len(nrow(eq))) { p <- at(eq$lhs[j]); q <- at(eq$rhs[j]); if (!is.na(q)) { K[, p] <- K[, p] + K[, q]; K[, q] <- 0 } else K[, p] <- 0 }
     K <- K[, colSums(abs(K)) > 0, drop = FALSE]
     Z <- X %*% K
     step <- drop(K %*% solve(crossprod(Z, w * Z), crossprod(Z, w * r)))
@@ -147,6 +149,14 @@ inv$wlsmv <- lapply(2:5, function(k) { l <- lavTestLRT(fits[[k - 1]], fits[[k]])
 pt <- parTable(fits[[4]]); u <- lavTestScore(fits[[4]])$uni
 who <- pt[match(u$rhs, pt$plabel), ]
 ordinal_scores <- setNames(lapply(seq_len(nrow(u)), function(i) u$X2.scaled[i]), paste0(who$lhs, who$op, who$rhs))
+# An intercept or residual variance that is fixed, as an equality constraint that can be tested.
+fixed_score <- function(line, equal) {
+  a <- list(model = paste0(three, "\n", line), data = o, group = "site", estimator = "WLSMV", ordered = TRUE, parameterization = "theta", control = tight, optim.force.converged = TRUE, group.equal = equal)
+  u <- lavTestScore(polish_ls("sem", a, suppressWarnings(do.call("sem", a))))$uni
+  u$X2.scaled[u$lhs == "z"]
+}
+for (v in c("w2", "w5", "w9")) ordinal_scores[[paste0(v, "~1")]] <- fixed_score(sprintf("%s ~ c(y, z)*1\ny == 0\nz == 0", v), ordinal_steps[[4]])
+strict_scores <- list("w5~~w5" = fixed_score("w5 ~~ c(y, z)*w5\ny == 1\nz == 1", ordinal_steps[[5]]))
 
 # Candidate models of the same data: the three factors, with one covariance at 0, and with two more constraints.
 nested <- c(three, paste0(three, "\nvisual ~~ 0*speed"), paste0(three, "\nvisual ~~ 0*speed\nverbal ~~ 0*speed\nw4 ~~ v*w4\nw6 ~~ v*w6"))
@@ -204,4 +214,4 @@ V <- vcov(med)[c("a", "b"), c("a", "b")]; set.seed(1)
 D <- matrix(rnorm(4e6), ncol = 2) %*% chol(V)
 mc <- as.list(unname(quantile((D[, 1] + coef(med)[["a"]]) * (D[, 2] + coef(med)[["b"]]), c(.025, .975))))
 
-writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, ordinal_scores = ordinal_scores, reliability = rel, compared = compared, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")
+writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, ordinal_scores = ordinal_scores, strict_scores = strict_scores, reliability = rel, compared = compared, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")

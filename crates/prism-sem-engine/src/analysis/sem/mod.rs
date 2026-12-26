@@ -938,22 +938,38 @@ pub(crate) struct ScoreTest {
 /// the released copy).
 pub(crate) fn score_tests(model: &Model, pr: &Prepared, th: &[f64]) -> Vec<ScoreTest> {
     let places = estimate::places(model);
-    let mut tests: Vec<(&Param, usize, Vec<Place>)> = Vec::new();
+    let mut tests: Vec<(String, &'static str, usize, Vec<Place>)> = Vec::new();
     for (k, set) in places.iter().enumerate() {
         let mut groups: Vec<usize> = set.iter().map(|pl| pl.group).collect();
         groups.sort_unstable();
         groups.dedup();
         for &g in groups.iter().skip(1) {
             let Some(p) = model.params.iter().find(|p| p.free == Some(k) && p.group == g) else { continue };
-            tests.push((p, g, set.iter().filter(|pl| pl.group == g).copied().collect()));
+            tests.push((p.name(), model.kind_of(p), g, set.iter().filter(|pl| pl.group == g).copied().collect()));
+        }
+    }
+    // The intercepts and residual variances of ordinal variables are equal by being 0 and 1 in every group, wherever
+    // enough thresholds are equal for them to be estimated.
+    for g in 1..model.groups {
+        for &i in &model.ordinal {
+            let in_group = |g: usize, t: usize| model.params.iter().find(|q| q.group == g && q.mat == Matrix::T && q.i == i && q.j == t).and_then(|q| q.free);
+            let held = (0..).map_while(|t| in_group(g, t).map(|k| Some(k) == in_group(0, t))).filter(|h| *h).count();
+            let free = |mat: Matrix| model.params.iter().any(|q| q.group == g && q.mat == mat && q.i == i && (mat == Matrix::M || q.j == i) && q.free.is_some());
+            let name = &model.obs[i];
+            if held >= 1 && !free(Matrix::M) {
+                tests.push((format!("{name} ~1"), "intercepts", g, vec![Place { group: g, mat: Matrix::M, i, j: i }]));
+            }
+            if held >= 2 && model.theta_scale && !free(Matrix::S) {
+                tests.push((format!("{name} ~~ {name}"), "residuals", g, vec![Place { group: g, mat: Matrix::S, i, j: i }]));
+            }
         }
     }
     if tests.is_empty() {
         return Vec::new();
     }
-    let extra: Vec<Vec<Place>> = tests.iter().map(|t| t.2.clone()).collect();
+    let extra: Vec<Vec<Place>> = tests.iter().map(|t| t.3.clone()).collect();
     let values = extra_scores(model, pr, th, &extra).unwrap_or_default();
-    tests.into_iter().zip(values).filter_map(|((p, group, _), v)| v.map(|(chisq, epc)| ScoreTest { name: p.name(), kind: model.kind_of(p), group, chisq, epc })).collect()
+    tests.into_iter().zip(values).filter_map(|((name, kind, group, _), v)| v.map(|(chisq, epc)| ScoreTest { name, kind, group, chisq, epc })).collect()
 }
 
 /// For each set of places, the χ²(1) test of freeing it and the change expected in it; None where the free parameters
@@ -1046,16 +1062,28 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
         (Estimator::Mlr, false) => "maximum likelihood with robust (Huber-White) standard errors from the observed information and the Yuan-Bentler scaled χ², as lavaan computes it for MLR",
         (Estimator::Mlr, true) => "full-information maximum likelihood (assuming missing at random) with robust (Huber-White) standard errors from the observed information and the Yuan-Bentler scaled χ², as lavaan computes it for MLR",
         (Estimator::Bayes, _) => "Bayesian MCMC",
-        (Estimator::Wlsmv, _) => "diagonally weighted least squares on polychoric correlations and thresholds (WLSMV: thresholds from the margins and correlations by two-step ML, their asymptotic covariance as Muthén 1984, the delta parameterization), with robust standard errors and the mean- and variance-adjusted (scaled and shifted) χ²",
+        (Estimator::Wlsmv, _) => "diagonally weighted least squares on polychoric correlations and thresholds (WLSMV: thresholds from the margins and correlations by two-step ML, their asymptotic covariance as Muthén 1984, {scale}), with robust standard errors and the mean- and variance-adjusted (scaled and shifted) χ²",
     };
+    let scale = if model.theta_scale { "the theta parameterization, in which the residual variances of the latent responses are 1" } else { "the delta parameterization, in which the variances of the latent responses are 1" };
+    let estimation = estimation.replace("{scale}", scale);
     let robust_note = match (spec.estimator, pr.fiml) {
         (Estimator::Ml, _) => "",
         (Estimator::Wlsmv, _) => " Scaled CFI, TLI and RMSEA use the scaled-and-shifted χ²; RMSEA uses N − 1 and SRMR the correlation residuals, as lavaan.",
         (_, false) => " Scaled indices use the scaled χ²; robust CFI, TLI and RMSEA are those of Brosseau-Liard and Savalei.",
         (_, true) => ROBUST_FIML_NOTE,
     };
+    let kinds: Vec<&str> = spec.group_equal.iter().map(|k| kind_words(k)).collect();
+    let across = match &spec.group {
+        None => String::new(),
+        Some(g) if kinds.is_empty() => format!(" The model was fitted to every group of {g} at once, with nothing held equal."),
+        Some(g) => format!(
+            " The model was fitted to every group of {g} at once, with these held equal: {}{}.",
+            kinds.join(", "),
+            if spec.group_partial.is_empty() { String::new() } else { format!(" (except {})", spec.group_partial.join(", ")) }
+        ),
+    };
     let note = format!(
-        "Covariance-based structural equation model estimated by {estimation}, with lavaan's defaults ({}{}{}); z tests and {lv} Wald intervals. Completely standardized estimates (std.all) have delta-method standard errors. Fit: the χ² test and CFI, TLI, RMSEA (with a 90% interval), and SRMR (Bentler).{robust_note} Computed by Prism SEM.",
+        "Covariance-based structural equation model estimated by {estimation}, with lavaan's defaults ({}{}{}); z tests and {lv} Wald intervals. Completely standardized estimates (std.all) have delta-method standard errors. Fit: the χ² test and CFI, TLI, RMSEA (with a 90% interval), and SRMR (Bentler).{robust_note}{across} Computed by Prism SEM.",
         if spec.std_lv { "factor variances fixed at 1" } else { "the first loading of each factor fixed at 1" },
         if spec.fixed_x && !model.xvars.is_empty() { "; observed predictors fixed at their sample moments" } else { "" },
         if spec.growth { "; a latent growth model as lavaan's growth(): observed intercepts fixed at 0 and the growth factors' means estimated" } else if model.meanstructure { "; with a mean structure" } else { "" },
@@ -1163,7 +1191,7 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
     let mut names: Vec<String> = model.params.iter().map(Param::name).collect();
     names.extend(model.defined.iter().map(|(d, e)| format!("{d} := {}", show(e))));
     let free: Vec<bool> = model.params.iter().map(|p| p.free.is_some()).chain(model.defined.iter().map(|_| true)).collect();
-    let mut sections: Vec<(&str, &str, Vec<Vec<crate::result::Cell>>)> = vec![("loadings", "Factor loadings", vec![]), ("regressions", "Regressions", vec![]), ("covariances", "Covariances", vec![]), ("variances", "Variances", vec![]), ("intercepts", "Intercepts and means", vec![]), ("thresholds", "Thresholds", vec![]), ("defined", "Defined parameters", vec![])];
+    let mut sections: Vec<(&str, &str, Vec<Vec<crate::result::Cell>>)> = vec![("loadings", "Factor loadings", vec![]), ("regressions", "Regressions", vec![]), ("covariances", "Covariances", vec![]), ("variances", "Variances", vec![]), ("intercepts", "Intercepts and means", vec![]), ("thresholds", "Thresholds", vec![]), ("scales", "Scale factors", vec![]), ("defined", "Defined parameters", vec![])];
     for (k, name) in names.iter().enumerate() {
         let key = format!("par.{}", k + 1);
         set_text(&mut b, format!("{key}.label"), name.clone());
@@ -1195,7 +1223,7 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
         }
         row.push(if std[k].is_finite() { num(std[k], 3) } else { text("") });
         let sec = if k >= model.params.len() {
-            6
+            7
         } else {
             let p = &model.params[k];
             match (p.op, p.i == p.j) {
@@ -1204,6 +1232,7 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
                 ("~~", false) => 2,
                 ("~~", true) => 3,
                 ("|", _) => 5,
+                ("~*~", _) => 6,
                 _ => 4,
             }
         };
@@ -1233,6 +1262,9 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
         }
         if id == "variances" {
             footnotes.push("Variances of endogenous variables are residual variances.".to_string());
+        }
+        if id == "scales" {
+            footnotes.push("One over the standard deviation of each ordinal variable's latent response, relative to the first group.".to_string());
         }
         param_tables.push(Table { id: id.into(), title: title.into(), columns: cols("Parameter"), rows, footnotes });
     }
@@ -1334,7 +1366,11 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
         if pr.fiml || pr.ordinal.is_some() {
             scaled_rows.push(vec![text("Scaled CFI"), text(small(sc.cfi))]);
             scaled_rows.push(vec![text("Scaled TLI"), text(small(sc.tli))]);
-            scaled_rows.push(vec![text("Scaled RMSEA"), text(small(sc.rmsea))]);
+            if sc.rmsea_lo.is_finite() && sc.rmsea_hi.is_finite() {
+                scaled_rows.push(vec![text("Scaled RMSEA [90% CI]"), text(format!("{} [{}, {}]", small(sc.rmsea), small(sc.rmsea_lo), small(sc.rmsea_hi)))]);
+            } else {
+                scaled_rows.push(vec![text("Scaled RMSEA"), text(small(sc.rmsea))]);
+            }
         }
         // The robust indices (with missing data the FIML-corrected ones, beside the scaled ones).
         if pr.ordinal.is_none() && sc.cfi_robust.is_finite() && sc.rmsea_robust.is_finite() {
@@ -1355,7 +1391,7 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
     let mut fit_notes = vec![format!("Baseline (independence) model: χ²({}) = {}.", crate::apa::num(m.base_df, 0), crate::apa::num(m.base_chisq, 2))];
     if !unscaled.is_empty() {
         fit_rows.extend(unscaled);
-        fit_notes.push("With this estimator, report the scaled test and the scaled or robust indices; the unscaled values at the end of the table assume normal data and are given for comparison only.".into());
+        fit_notes.push(format!("With this estimator, report the scaled test and the scaled or robust indices; the unscaled values at the end of the table {} and are given for comparison only.", if pr.ordinal.is_some() { "do not follow a χ² distribution" } else { "assume normal data" }));
     }
     b.tables.push(Table { id: "fit".into(), title: "Model fit".into(), columns: vec!["Measure".into(), "Value".into()], rows: fit_rows, footnotes: fit_notes });
     b.tables.extend(param_tables);
@@ -1453,7 +1489,7 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
     b.diagnostics.push(if fit.converged {
         Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::NoConcernDetected, message: format!("The estimates converged in {} iterations.", fit.iterations) }
     } else {
-        Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::ReviewNeeded, message: "The estimation stopped before converging; the estimates may not be the maximum likelihood ones. Check the model or give starting values.".into() }
+        Diagnostic { id: "convergence".into(), title: "Convergence".into(), state: DiagnosticState::ReviewNeeded, message: "The estimation stopped before converging; the estimates may not be the best-fitting ones. Check the model or give starting values.".into() }
     });
     let negative: Vec<String> = model.params.iter().filter(|p| p.mat == Matrix::S && p.i == p.j && p.free.is_some() && p.value < 0.0).map(|p| p.lhs.clone()).collect();
     b.diagnostics.push(if negative.is_empty() {
@@ -1547,6 +1583,18 @@ fn effect_tables(b: &mut ResultBundle, model: &Model, names: &[String], th: &[f6
     b.tables.push(Table { id: "effects".into(), title: "Direct, indirect and total effects".into(), columns, rows, footnotes });
 }
 
+/// What a kind of parameter in `group_equal` is called.
+pub fn kind_words(kind: &str) -> &str {
+    match kind {
+        "residuals" => "residual variances",
+        "residual.covariances" => "residual covariances",
+        "lv.variances" => "latent variances",
+        "lv.covariances" => "latent covariances",
+        "means" => "latent means",
+        other => other,
+    }
+}
+
 /// What to say when the estimates imply correlations that no variables could have: one beyond 1 in size, or a set of them
 /// that can't hold together (a matrix that is not positive definite).
 fn impossible(model: &Model, th: &[f64]) -> Option<String> {
@@ -1606,9 +1654,9 @@ fn residual_tables(b: &mut ResultBundle, pr: &Prepared, model: &Model, th: &[f64
             columns.extend(model.obs.iter().cloned());
             b.tables.push(Table { id: format!("{id}{tag}"), title: format!("{title}{of}"), columns, rows, footnotes: if footnote.is_empty() { Vec::new() } else { vec![footnote.into()] } });
         };
-        let what = if pr.ordinal.is_some() { "Observed polychoric correlations" } else if pr.fiml { "Observed covariances (saturated model)" } else { "Observed covariances" };
+        let what = if pr.ordinal.is_some() { "Observed polychoric correlations and covariances" } else if pr.fiml { "Observed covariances (saturated model)" } else { "Observed covariances" };
         put(b, "observed", what, &|i, j| r.observed[i][j], if pr.ordinal.is_some() || pr.fiml { "" } else { "Maximum likelihood covariances, with divisor N." });
-        put(b, "implied", "Implied covariances", &|i, j| r.implied[i][j], "");
+        put(b, "implied", if pr.ordinal.is_some() { "Implied correlations and covariances" } else { "Implied covariances" }, &|i, j| r.implied[i][j], "");
         put(b, "residual", "Residual covariances", &|i, j| r.raw[i][j], "Observed minus implied.");
         put(b, "residual_cor", "Residual correlations", &|i, j| r.correlation[i][j], "Observed minus implied correlations. Values beyond .10 in size mark pairs the model explains poorly.");
         if let Some(se) = &r.se {

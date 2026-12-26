@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use prism_sem_engine::analysis::sem::diagram::{self, Diagram, EdgeKind, Node, NodeKind};
 use prism_sem_engine::analysis::sem::edit::{self, Edit};
-use prism_sem_engine::analysis::sem::{identify, matrix, syntax, Estimator, Missing, Spec};
+use prism_sem_engine::analysis::sem::invariance::InvarianceSpec;
+use prism_sem_engine::analysis::sem::{self, identify, matrix, syntax, Estimator, Missing, Spec};
 use prism_sem_engine::apa;
 use prism_sem_engine::result::ResultBundle;
 use prism_sem_engine::Dataset;
@@ -33,12 +34,37 @@ pub struct Options {
     pub bias_corrected: bool,
     pub monte_carlo: usize,
     pub seed: u64,
+    /// The variable whose groups the model is fitted to at once.
+    pub group: Option<String>,
+    /// What is held equal across the groups, as lavaan's group.equal names it.
+    pub group_equal: Vec<String>,
+    /// Parameters left free all the same.
+    pub group_partial: Vec<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         let s = Spec::default();
-        Options { estimator: s.estimator, missing: s.missing, std_lv: s.std_lv, meanstructure: s.meanstructure, growth: s.growth, fixed_x: s.fixed_x, level: s.level, bootstrap: 0, bias_corrected: false, monte_carlo: 20_000, seed: s.seed }
+        Options { estimator: s.estimator, missing: s.missing, std_lv: s.std_lv, meanstructure: s.meanstructure, growth: s.growth, fixed_x: s.fixed_x, level: s.level, bootstrap: 0, bias_corrected: false, monte_carlo: 20_000, seed: s.seed, group: None, group_equal: Vec::new(), group_partial: Vec::new() }
+    }
+}
+
+impl Options {
+    /// Without what has no bearing on the estimates: what is held equal without groups, or left free with nothing equal.
+    fn in_force(&self) -> Options {
+        let mut o = self.clone();
+        if o.group.is_none() {
+            o.group_equal.clear();
+        }
+        if o.group_equal.is_empty() {
+            o.group_partial.clear();
+        }
+        o
+    }
+
+    /// The settings that a test of invariance uses.
+    fn for_invariance(&self) -> (Estimator, Missing, bool, &Option<String>, &[String]) {
+        (self.estimator, self.missing, self.fixed_x, &self.group, &self.group_partial)
     }
 }
 
@@ -49,6 +75,9 @@ pub struct Stored {
     pub options: Options,
     /// The fingerprint of the data.
     pub data: String,
+    /// With WLSMV, the variables treated as ordinal.
+    #[serde(default)]
+    pub ordered: Vec<String>,
     pub bundle: ResultBundle,
 }
 
@@ -81,6 +110,9 @@ pub struct Model {
     pub options: Options,
     #[serde(default)]
     pub result: Option<Stored>,
+    /// The last test of measurement invariance.
+    #[serde(default)]
+    pub invariance: Option<Stored>,
     /// The diagram of the syntax when it could last be read.
     #[serde(skip)]
     diagram: Diagram,
@@ -97,7 +129,7 @@ const UNDO_STEPS: usize = 200;
 
 impl Model {
     pub fn new(id: u32, name: &str) -> Self {
-        Model { id, name: name.into(), text: String::new(), layout: Layout::new(), loose: Vec::new(), options: Options::default(), result: None, diagram: Diagram::default(), undo: Vec::new(), redo: Vec::new(), typed: None }
+        Model { id, name: name.into(), text: String::new(), layout: Layout::new(), loose: Vec::new(), options: Options::default(), result: None, invariance: None, diagram: Diagram::default(), undo: Vec::new(), redo: Vec::new(), typed: None }
     }
 
     /// A copy to change, with the results it starts from.
@@ -203,6 +235,16 @@ impl Model {
         self.typed = Some(Instant::now());
     }
 
+    /// Puts a whole new model in place of this one, with the settings it needs.
+    pub fn write(&mut self, text: String, options: Options) {
+        let before = self.snapshot();
+        (self.text, self.options) = (text, options);
+        self.layout.clear();
+        self.loose.clear();
+        self.refresh();
+        self.remember(before);
+    }
+
     pub fn set_options(&mut self, options: Options) {
         let before = self.snapshot();
         self.options = options;
@@ -304,15 +346,65 @@ impl Model {
         Ok(())
     }
 
-    pub fn spec(&self) -> Spec {
-        spec(&self.text, &self.options)
+    /// The variables in the model that are marked as ordinal, for the method that treats them so.
+    pub fn ordered(&self, data: &Loaded) -> Vec<String> {
+        if self.options.estimator != Estimator::Wlsmv {
+            return Vec::new();
+        }
+        self.marked(data)
+    }
+
+    fn marked(&self, data: &Loaded) -> Vec<String> {
+        data.ordinal().into_iter().filter(|n| self.diagram.nodes.iter().any(|x| &x.name == n)).collect()
+    }
+
+    pub fn spec(&self, data: &Loaded) -> Result<Spec, String> {
+        let ordered = self.ordered(data);
+        if ordered.is_empty() && self.options.estimator == Estimator::Wlsmv {
+            return Err(NONE_MARKED.into());
+        }
+        Ok(Spec { ordered, ..spec(&self.text, &self.options) })
+    }
+
+    /// The test of measurement invariance across the groups that are chosen.
+    pub fn invariance_spec(&self, data: &Loaded) -> Result<InvarianceSpec, String> {
+        let s = self.spec(data)?;
+        let group = s.group.ok_or("Choose the variable that makes the groups first.")?;
+        if !self.diagram.nodes.iter().any(|n| n.kind == NodeKind::Latent) {
+            return Err("Invariance is about how latent variables are measured, and this model has none.".into());
+        }
+        if s.growth {
+            return Err("In a growth model the loadings are the times of measurement, so there is no invariance of them to test.".into());
+        }
+        Ok(InvarianceSpec {
+            model: s.model,
+            group,
+            steps: ["configural", "thresholds", "metric", "scalar", "strict"].map(String::from).to_vec(),
+            group_partial: self.options.group_partial.clone(),
+            // With variances of 1 in the first group, every loading is tested, and means are in its standard deviations.
+            std_lv: true,
+            fixed_x: s.fixed_x,
+            estimator: s.estimator,
+            missing: s.missing,
+            ordered: s.ordered,
+        })
+    }
+
+    fn same_model(&self, text: &str) -> bool {
+        text == self.text || matches!((syntax::parse(text), syntax::parse(&self.text)), (Ok(a), Ok(b)) if a == b)
+    }
+
+    /// Whether a stored test of invariance is still the one these settings would give.
+    pub fn invariance_status(&self, data: Option<&Loaded>) -> &'static str {
+        let Some(r) = &self.invariance else { return "none" };
+        let current = self.same_model(&r.text) && r.options.for_invariance() == self.options.for_invariance() && data.is_some_and(|d| d.fingerprint == r.data && self.ordered(d) == r.ordered);
+        if current { "current" } else { "stale" }
     }
 
     /// Whether the results are those of the model and data as they are now. Comments and spacing don't matter.
     pub fn status(&self, data: Option<&Loaded>) -> &'static str {
         let Some(r) = &self.result else { return "none" };
-        let same_model = r.text == self.text || matches!((syntax::parse(&r.text), syntax::parse(&self.text)), (Ok(a), Ok(b)) if a == b);
-        if same_model && r.options == self.options && data.is_some_and(|d| d.fingerprint == r.data) {
+        if self.same_model(&r.text) && r.options.in_force() == self.options.in_force() && data.is_some_and(|d| d.fingerprint == r.data && self.ordered(d) == r.ordered) {
             "current"
         } else {
             "stale"
@@ -327,7 +419,10 @@ impl Model {
     }
 }
 
-pub fn spec(text: &str, o: &Options) -> Spec {
+const NONE_MARKED: &str = "No variable in the model is marked as ordinal, which WLSMV needs. Mark them under Method or on the Data screen";
+
+fn spec(text: &str, o: &Options) -> Spec {
+    let o = o.in_force();
     Spec {
         model: text.into(),
         estimator: o.estimator,
@@ -342,6 +437,9 @@ pub fn spec(text: &str, o: &Options) -> Spec {
         // The bootstrap already gives intervals for the effects.
         monte_carlo: if o.bootstrap > 0 { 0 } else { o.monte_carlo },
         seed: o.seed,
+        group: o.group,
+        group_equal: o.group_equal,
+        group_partial: o.group_partial,
         ..Spec::default()
     }
 }
@@ -403,6 +501,27 @@ pub fn check(m: &Model, data: Option<&Loaded>) -> Value {
             say("variables", "problem", format!("{} {} text, not numbers", apa::series(&words), if words.len() == 1 { "holds" } else { "hold" }));
         }
         fine = unknown.is_empty() && words.is_empty();
+        if let Some(g) = &m.options.group {
+            let used = m.diagram.nodes.iter().any(|n| &n.name == g);
+            match d.groups(g) {
+                _ if used => say("groups", "problem", format!("{g} makes the groups, so it can't be in the model too")),
+                Some(k) => say("groups", "ok", format!("Fitted to the {k} groups of {g} at once")),
+                None if d.has(g) => say("groups", "problem", format!("{g} can't make groups: that takes 2 to 20 different values")),
+                None => say("groups", "problem", format!("{g}, which makes the groups, is not in the data")),
+            }
+            fine &= !used && d.groups(g).is_some();
+        }
+        let marked = m.marked(d);
+        if m.options.estimator == Estimator::Wlsmv {
+            if marked.is_empty() {
+                say("ordinal", "problem", NONE_MARKED.into());
+                fine = false;
+            } else {
+                say("ordinal", "ok", format!("{} treated as ordinal", if marked.len() > 6 { format!("{} variables are", marked.len()) } else { format!("{} {}", apa::series(&marked), if marked.len() == 1 { "is" } else { "are" }) }));
+            }
+        } else if !marked.is_empty() {
+            say("ordinal", "note", format!("{} marked as ordinal but will be treated as continuous. To allow for the categories, choose WLSMV under Method", if marked.len() > 6 { format!("{} variables are", marked.len()) } else { format!("{} {}", apa::series(&marked), if marked.len() == 1 { "is" } else { "are" }) }));
+        }
     }
     let latent: Vec<&Node> = drawn.nodes.iter().filter(|n| n.kind == NodeKind::Latent).collect();
     if !latent.is_empty() && m.mistake().is_none() {
@@ -439,19 +558,23 @@ pub fn check(m: &Model, data: Option<&Loaded>) -> Value {
     }
     if let (Some(d), true) = (data, fine) {
         // The cheapest settings that give the same model: identification doesn't depend on how it is estimated.
-        let mut s = m.spec();
-        (s.bootstrap, s.monte_carlo) = (0, 0);
-        let prepared = match &*d.data {
-            Data::Cases { dataset } => prism_sem_engine::analysis::sem::prepare(dataset, &s),
-            Data::Matrix { matrix } => matrix::prepare(matrix, &s),
-        };
+        let prepared = m.spec(d).and_then(|mut s| {
+            s.monte_carlo = 0;
+            // An error, not a silent change, when the method can't be bootstrapped.
+            s.bootstrap = if s.estimator == Estimator::Wlsmv { s.bootstrap } else { 0 };
+            match &*d.data {
+                Data::Cases { dataset } => sem::prepare(dataset, &s),
+                Data::Matrix { matrix } => matrix::prepare(matrix, &s),
+            }
+            .map_err(|e| e.to_string())
+        });
         match prepared {
             Err(e) => {
-                say("model", "problem", e.to_string());
+                say("model", "problem", e);
                 fine = false;
             }
             Ok(p) => {
-                for q in p.model.params.iter().filter(|q| q.op == "~~" && q.i != q.j && !q.user && (q.free.is_some() || q.exo)) {
+                for q in p.model.params.iter().filter(|q| q.group == 0 && q.op == "~~" && q.i != q.j && !q.user && (q.free.is_some() || q.exo)) {
                     assumed.push([q.lhs.clone(), q.rhs.clone()]);
                 }
                 let id = identify::check(&p.model);
@@ -466,7 +589,7 @@ pub fn check(m: &Model, data: Option<&Loaded>) -> Value {
                     fine = false;
                 }
                 if let Data::Cases { dataset } = &*d.data {
-                    say_missing(&mut say, dataset, &p.model.obs, m.options.missing);
+                    say_missing(&mut say, dataset, &p.model.obs, &m.options);
                 }
             }
         }
@@ -476,9 +599,9 @@ pub fn check(m: &Model, data: Option<&Loaded>) -> Value {
     json!({ "id": m.id, "ready": ready, "items": items, "assumed": assumed })
 }
 
-fn say_missing(say: &mut impl FnMut(&str, &str, String), ds: &Dataset, used: &[String], how: Missing) {
+fn say_missing(say: &mut impl FnMut(&str, &str, String), ds: &Dataset, used: &[String], o: &Options) {
     use prism_sem_engine::model::NumericCell;
-    if how == Missing::Fiml {
+    if o.missing == Missing::Fiml {
         return;
     }
     let mut gone = vec![false; ds.n_rows()];
@@ -489,7 +612,7 @@ fn say_missing(say: &mut impl FnMut(&str, &str, String), ds: &Dataset, used: &[S
     }
     let n = gone.iter().filter(|g| **g).count();
     if n > 0 {
-        say("missing", "note", format!("{} {} missing values and will be left out. To use them, choose full information under Method", apa::thousands(n), if n == 1 { "case has" } else { "cases have" }));
+        say("missing", "note", format!("{} {} missing values and will be left out. {}", apa::thousands(n), if n == 1 { "case has" } else { "cases have" }, if o.estimator == Estimator::Wlsmv { "WLSMV works with complete cases" } else { "To use them, choose full information under Method" }));
     }
 }
 
@@ -498,12 +621,21 @@ pub fn method(o: &Options) -> String {
         (Estimator::Mlr, Missing::Fiml) => "full information maximum likelihood, robust (MLR)",
         (_, Missing::Fiml) => "full information maximum likelihood",
         (Estimator::Mlr, _) => "robust maximum likelihood (MLR)",
+        (Estimator::Wlsmv, _) => "weighted least squares for ordinal variables (WLSMV)",
         (Estimator::Mlm, _) => "robust maximum likelihood (MLM)",
         _ => "maximum likelihood",
     };
+    let mut said = base.to_string();
     if o.bootstrap > 0 {
-        format!("{base}, with {} bootstrap samples", apa::thousands(o.bootstrap))
-    } else {
-        base.into()
+        said += &format!(", with {} bootstrap samples", apa::thousands(o.bootstrap));
     }
+    let o = o.in_force();
+    if let Some(g) = &o.group {
+        let kinds: Vec<String> = o.group_equal.iter().map(|k| sem::kind_words(k).to_string()).collect();
+        said += &format!(", in the groups of {g}");
+        if !kinds.is_empty() {
+            said += &format!(" with equal {}{}", apa::series(&kinds), if o.group_partial.is_empty() { String::new() } else { format!(" (except {})", apa::series(&o.group_partial)) });
+        }
+    }
+    said
 }

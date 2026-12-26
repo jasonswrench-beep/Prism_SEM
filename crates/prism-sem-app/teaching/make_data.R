@@ -52,3 +52,21 @@ r <- round(cor(d), 2)
 lower <- sapply(1:4, function(i) paste(formatC(r[i, 1:i], format = "f", digits = 2), collapse = " "))
 writeLines(c(paste(colnames(d), collapse = " "), paste(formatC(apply(d, 2, sd), format = "f", digits = 2), collapse = " "),
   paste(formatC(colMeans(d), format = "f", digits = 2), collapse = " "), n, lower), "class_grades.txt")
+
+# How students find a course: nine items with five answers, three topics that share a general factor, taken by people in a
+# room and online. One item (bel3) is harder to agree with online, whatever the feeling of belonging.
+set.seed(5520)
+n <- 480
+format <- rep(c("In person", "Online"), length.out = n)
+online <- format == "Online"
+general <- rnorm(n)
+course <- data.frame(id = seq_len(n), format = format)
+five <- function(x, cuts) 1 + rowSums(outer(x, cuts, ">"))
+topics <- list(bel = rnorm(n) - .35 * online, cla = rnorm(n), int = rnorm(n) - .2 * online)
+cuts <- list(c(-1.7, -.9, 0, 1.1), c(-1.5, -.7, .2, 1.3), c(-1.9, -1.1, -.3, .8))
+for (k in 1:3) for (j in 1:3) {
+  item <- c(.62, .55, .60)[j] * general + c(.50, .55, .48)[j] * topics[[k]] + rnorm(n, 0, c(.60, .63, .64)[j])
+  if (k == 1 && j == 3) item <- item - .55 * online
+  course[[paste0(names(topics)[k], j)]] <- five(item, cuts[[j]])
+}
+save(course, "course_climate.csv")

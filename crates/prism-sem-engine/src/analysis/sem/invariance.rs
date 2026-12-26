@@ -254,6 +254,13 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
         for (f, v) in [("dchisq", dchisq), ("ddf", ddf), ("p", pv), ("dcfi", s.cfi - a.cfi), ("drmsea", s.rmsea - a.rmsea)] {
             set(&mut b, format!("{key}.{f}"), v);
         }
+        // The test and the change in CFI (Chen, 2007) together: they may disagree, and then neither settles it.
+        let (rejected, drop) = (pv < 0.05, s.cfi - a.cfi < -0.010);
+        set_text(&mut b, format!("{key}.verdict"), match (rejected, drop) {
+            (false, false) => "holds",
+            (true, true) => "fails",
+            _ => "unclear",
+        });
         row.extend([num(dchisq, 2), num(ddf, 0), if pv.is_finite() { common::p(pv) } else { text("") }, text(small(s.cfi - a.cfi)), text(small(s.rmsea - a.rmsea))]);
         rows.push(row);
     }

@@ -15,7 +15,8 @@ pub struct Item<'a> {
     pub bundle: &'a ResultBundle,
     pub paragraph: Option<String>,
     pub stale: bool,
-    pub figure: Option<Figure>,
+    /// One for each group of a model with groups.
+    pub figures: Vec<Figure>,
     /// The tables to show, by id; all of them when None.
     pub tables: Option<&'a [String]>,
     pub checks: bool,
@@ -337,7 +338,7 @@ fn document_xml(title: &str, meta: &str, items: &[Item]) -> (String, Vec<Vec<u8>
         if let Some(p) = &it.paragraph {
             body += &w_para(Some("Results"), &w_runs(&runs(p), false));
         }
-        if let Some(f) = &it.figure {
+        for f in &it.figures {
             media.push(f.png.clone());
             let k = media.len();
             body += &w_para(Some("TableNumber"), &w_runs(&plain(&format!("Figure {k}")), false));

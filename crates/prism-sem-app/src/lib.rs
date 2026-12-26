@@ -6,6 +6,7 @@
 //! Estimation, the checks before it and the data check work on a copy of what they need, with the session unlocked, so
 //! the window can be used meanwhile.
 
+mod builders;
 pub mod figures;
 pub mod models;
 pub mod project;
@@ -26,6 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use builders::Builder;
 use models::{Model, Options, Stored};
 use project::{Data, Layout, Loaded, Project, Source, EXTENSION};
 use recovery::Recovery;
@@ -61,6 +63,7 @@ enum Work {
     Estimate(Box<Model>, Loaded),
     Check(Box<Model>, Option<Loaded>),
     Screen(Vec<String>, Loaded),
+    Invariance(Box<Model>, Loaded),
 }
 
 /// Runs one command.
@@ -88,6 +91,14 @@ pub fn run(session: &Mutex<Session>, command: &str, args: Value) -> Answer {
                 s.changed();
                 s.answer(m.id)
             }
+            Work::Invariance(m, d) => {
+                let result = invariance(&m, &d)?;
+                let mut s = lock();
+                let Some(k) = s.project.models.iter().position(|x| x.id == m.id) else { return Err("The model was deleted.".into()) };
+                s.project.models[k].invariance = Some(result);
+                s.changed();
+                s.answer(m.id)
+            }
         }
     }));
     caught.unwrap_or_else(|_| Err("Something went wrong inside Prism SEM, and that command was not carried out. Your project is as it was.".into()))
@@ -95,7 +106,7 @@ pub fn run(session: &Mutex<Session>, command: &str, args: Value) -> Answer {
 
 fn estimate(m: &Model, d: &Loaded) -> Result<Stored, String> {
     let job = job::begin(&format!("Estimating {}", m.name));
-    let spec = m.spec();
+    let spec = m.spec(d)?;
     let bundle = match &*d.data {
         Data::Cases { dataset } => sem::run(dataset, &spec),
         Data::Matrix { matrix } => matrix::run(matrix, &spec),
@@ -106,7 +117,17 @@ fn estimate(m: &Model, d: &Loaded) -> Result<Stored, String> {
     let mut bundle = bundle.map_err(|e| e.to_string())?;
     // The diagram is drawn when it is shown, with the variables where they are then.
     bundle.charts.clear();
-    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), bundle })
+    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), ordered: m.ordered(d), bundle })
+}
+
+fn invariance(m: &Model, d: &Loaded) -> Result<Stored, String> {
+    let Data::Cases { dataset } = &*d.data else { return Err("Groups can be compared only with the cases, not with a matrix.".into()) };
+    let job = job::begin(&format!("Testing invariance of {}", m.name));
+    let bundle = sem::invariance::run(dataset, &m.invariance_spec(d)?);
+    if job.cancelled() {
+        return Err("The test was stopped.".into());
+    }
+    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), ordered: m.ordered(d), bundle: bundle.map_err(|e| e.to_string())? })
 }
 
 impl Session {
@@ -159,6 +180,7 @@ impl Session {
         Ok(match command {
             "check" => Some(Work::Check(one(args)?, self.project.data.clone())),
             "estimate" => Some(Work::Estimate(one(args)?, data()?)),
+            "test_invariance" => Some(Work::Invariance(one(args)?, data()?)),
             "screen" => {
                 #[derive(Deserialize)]
                 struct A {
@@ -236,7 +258,11 @@ impl Session {
         self.result_command(command, args)
     }
 
-    fn set_data(&mut self, data: Data, source: Source) -> Result<(), String> {
+    fn set_data(&mut self, data: Data, mut source: Source) -> Result<(), String> {
+        // The same file read again keeps what was marked as ordinal, where the variables are still there.
+        if let (None, Some(old)) = (&source.ordinal, self.project.data.as_ref().filter(|d| d.source.name == source.name)) {
+            source.ordinal.clone_from(&old.source.ordinal);
+        }
         self.project.data = Some(Loaded::new(data, source)?);
         self.changed();
         Ok(())
@@ -268,7 +294,7 @@ impl Session {
                     notes.push(format!("{} rows have more or fewer values than there are names. Check that the file was read as you expect.", r.short_rows + r.long_rows));
                 }
                 let others = r.other_sheets.clone();
-                self.set_data(Data::Cases { dataset: ds }, Source { name: file, sheet: r.sheet, notes })?;
+                self.set_data(Data::Cases { dataset: ds }, Source { name: file, sheet: r.sheet, notes, ordinal: None })?;
                 let mut v = self.answer(0)?;
                 v["other_sheets"] = json!(others);
                 v
@@ -322,6 +348,16 @@ impl Session {
                 }
                 let a: A = parse(args)?;
                 json!(self.project.data.as_ref().map(|d| d.page(a.start, a.count)).unwrap_or_default())
+            }
+            "set_ordinal" => {
+                #[derive(Deserialize)]
+                struct A {
+                    variables: Vec<String>,
+                }
+                let a: A = parse(args)?;
+                self.project.data.as_mut().ok_or("Open data first.")?.set_ordinal(&a.variables)?;
+                self.changed();
+                self.answer(0)?
             }
             "set_missing" => {
                 #[derive(Deserialize)]
@@ -447,6 +483,29 @@ impl Session {
                 self.model(a.id)?.set_options(a.options);
                 a.id
             }
+            "build" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    builder: Builder,
+                    /// Makes a new model with this name, rather than writing over the chosen one.
+                    name: Option<String>,
+                }
+                let a: A = parse(args)?;
+                let mut options = self.model(a.id)?.options.clone();
+                let text = builders::build(&a.builder, &mut options, data.as_ref())?;
+                let id = match a.name {
+                    Some(n) => {
+                        let id = self.project.next_id();
+                        let name = self.project.free_name(n.trim());
+                        self.project.models.push(Model::new(id, &name));
+                        id
+                    }
+                    None => a.id,
+                };
+                self.model(id)?.write(text, options);
+                id
+            }
             "undo" | "redo" => {
                 let id = id()?;
                 let m = self.model(id)?;
@@ -474,7 +533,8 @@ impl Session {
             let (m, r) = self.stored(*id)?;
             chosen.push((m.name.clone(), &r.bundle));
         }
-        compare::run(&chosen).map_err(|e| e.to_string())
+        let dataset = self.project.data.as_ref().and_then(|d| if let Data::Cases { dataset } = &*d.data { Some(dataset) } else { None });
+        compare::run(&chosen, dataset).map_err(|e| e.to_string())
     }
 
     fn result_command(&self, command: &str, args: Value) -> Answer {
@@ -491,6 +551,9 @@ impl Session {
             checks: bool,
             #[serde(default)]
             method: bool,
+            /// The tables of the invariance test that are wanted, and "paragraph" for its paragraph.
+            #[serde(default)]
+            invariance: Vec<String>,
             /// Adds a comparison of the models.
             #[serde(default)]
             compare: bool,
@@ -506,14 +569,24 @@ impl Session {
                     id: u32,
                     #[serde(default)]
                     unstandardized: bool,
+                    /// The group whose diagram is wanted, counted from 0.
+                    #[serde(default)]
+                    group: usize,
                 }
                 let a: A = parse(args)?;
                 let (m, r) = self.stored(a.id)?;
-                let f = figures::of(&r.text, &m.layout, &r.bundle, !a.unstandardized)?;
+                let groups = figures::groups(&r.bundle);
+                let f = figures::of(&r.text, &m.layout, &r.bundle, !a.unstandardized, groups.get(a.group).or(groups.first()).map(String::as_str))?;
                 Ok(json!({
+                    "groups": groups,
                     "id": m.id, "name": m.name, "status": m.status(data), "bundle": shown(&r.bundle), "paragraph": paragraph(&r.bundle),
                     "svg": f.svg, "alt": f.alt, "method": models::method(&r.options), "cases": report::cases_line(&r.bundle),
                 }))
+            }
+            "invariance" => {
+                let a: Id = parse(args)?;
+                let m = self.project.models.iter().find(|m| m.id == a.id).ok_or("That model is no longer in the project.")?;
+                Ok(m.invariance.as_ref().map_or(Value::Null, |r| json!({ "id": m.id, "status": m.invariance_status(data), "bundle": shown(&r.bundle), "paragraph": paragraph(&r.bundle), "method": models::method(&Options { group: None, bootstrap: 0, ..r.options.clone() }), "cases": report::cases_line(&r.bundle), "partial": r.options.group_partial })))
             }
             "compare" => {
                 #[derive(Deserialize)]
@@ -530,10 +603,12 @@ impl Session {
                     path: PathBuf,
                     #[serde(default)]
                     unstandardized: bool,
+                    #[serde(default)]
+                    group: usize,
                 }
                 let a: A = parse(args)?;
                 let (m, r) = self.stored(a.id)?;
-                let f = figures::of(&r.text, &m.layout, &r.bundle, !a.unstandardized)?;
+                let f = figures::of(&r.text, &m.layout, &r.bundle, !a.unstandardized, figures::groups(&r.bundle).get(a.group).map(String::as_str))?;
                 let bytes = match a.path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
                     Some("svg") => f.svg.into_bytes(),
                     // 300 dots to the inch, which journals ask for.
@@ -551,17 +626,25 @@ impl Session {
                 let mut items = Vec::new();
                 for id in &a.ids {
                     let (m, r) = self.stored(*id)?;
-                    let figure = if a.diagram && word {
-                        let f = figures::of(&r.text, &m.layout, &r.bundle, true)?;
-                        let (w, h) = figures::size(&f.svg)?;
-                        Some(report::Figure { png: figures::png(&f.svg, 300.0 / 96.0)?, title: format!("{}: Path Diagram With Standardized Estimates", m.name), alt: f.alt, width: w.into(), height: h.into() })
-                    } else {
-                        None
-                    };
-                    items.push(report::Item { title: m.name.clone(), bundle: &r.bundle, paragraph: if a.paragraph { paragraph(&r.bundle) } else { None }, stale: m.status(data) != "current", figure, tables: a.tables.as_deref(), checks: a.checks, method: a.method });
+                    let mut figures = Vec::new();
+                    if a.diagram && word {
+                        let groups = figures::groups(&r.bundle);
+                        for g in if groups.is_empty() { vec![None] } else { groups.iter().map(|g| Some(g.as_str())).collect() } {
+                            let f = figures::of(&r.text, &m.layout, &r.bundle, true, g)?;
+                            let (w, h) = figures::size(&f.svg)?;
+                            let title = format!("{}: Path Diagram With Standardized Estimates{}", m.name, g.map_or(String::new(), |g| format!(", {g}")));
+                            figures.push(report::Figure { png: figures::png(&f.svg, 300.0 / 96.0)?, title, alt: f.alt, width: w.into(), height: h.into() });
+                        }
+                    }
+                    items.push(report::Item { title: m.name.clone(), bundle: &r.bundle, paragraph: if a.paragraph { paragraph(&r.bundle) } else { None }, stale: m.status(data) != "current", figures, tables: a.tables.as_deref(), checks: a.checks, method: a.method });
+                }
+                for m in a.ids.iter().filter_map(|id| self.project.models.iter().find(|m| m.id == *id)).filter(|_| !a.invariance.is_empty()) {
+                    let Some(r) = &m.invariance else { continue };
+                    let own = a.invariance.iter().any(|t| t == "paragraph");
+                    items.push(report::Item { title: format!("{}: Measurement invariance", m.name), bundle: &r.bundle, paragraph: if own { paragraph(&r.bundle) } else { None }, stale: m.invariance_status(data) != "current", figures: Vec::new(), tables: Some(&a.invariance), checks: a.checks, method: a.method });
                 }
                 if let Some(c) = &together {
-                    items.push(report::Item { title: "Model comparison".into(), bundle: c, paragraph: None, stale: false, figure: None, tables: None, checks: a.checks, method: false });
+                    items.push(report::Item { title: "Model comparison".into(), bundle: c, paragraph: None, stale: false, figures: Vec::new(), tables: None, checks: a.checks, method: false });
                 }
                 if !word {
                     let (html, text) = report::clipboard(&items);

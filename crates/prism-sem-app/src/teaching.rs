@@ -17,10 +17,13 @@ struct Example {
     data: &'static str,
     labels: &'static [(&'static str, &'static str)],
     models: &'static [(&'static str, &'static str)],
-    options: fn(&mut Options),
+    /// The variables that are ordinal.
+    ordinal: &'static [&'static str],
+    /// The settings of a model, by its name.
+    options: fn(&str, &mut Options),
 }
 
-const EXAMPLES: [Example; 4] = [
+const EXAMPLES: [Example; 5] = [
     Example {
         id: "work_support",
         title: "Work support, stress and burnout",
@@ -43,7 +46,8 @@ const EXAMPLES: [Example; 4] = [
             ("Partial mediation", "support =~ sup1 + sup2 + sup3 + sup4\nstress =~ str1 + str2 + str3\nburnout =~ bur1 + bur2 + bur3\n\nstress ~ a*support\nburnout ~ b*stress + c*support\n\nindirect := a*b\n"),
             ("Full mediation", "support =~ sup1 + sup2 + sup3 + sup4\nstress =~ str1 + str2 + str3\nburnout =~ bur1 + bur2 + bur3\n\nstress ~ a*support\nburnout ~ b*stress\n\nindirect := a*b\n"),
         ],
-        options: |_| {},
+        ordinal: &[],
+        options: |_, _| {},
     },
     Example {
         id: "team_talk",
@@ -69,7 +73,8 @@ const EXAMPLES: [Example; 4] = [
             ("Three factors", "openness =~ open1 + open2 + open3 + open4\nlistening =~ lis1 + lis2 + lis3 + lis4\nconflict =~ con1 + con2 + con3 + con4\n"),
             ("One factor", "talk =~ open1 + open2 + open3 + open4 + lis1 + lis2 + lis3 + lis4 + con1 + con2 + con3 + con4\n"),
         ],
-        options: |o| {
+        ordinal: &[],
+        options: |_, o| {
             o.estimator = Estimator::Mlr;
             o.missing = Missing::Fiml;
         },
@@ -85,7 +90,40 @@ const EXAMPLES: [Example; 4] = [
             ("Straight-line growth", "start =~ 1*read1 + 1*read2 + 1*read3 + 1*read4\ngrowth =~ 0*read1 + 1*read2 + 2*read3 + 3*read4\n"),
             ("Books at home", "start =~ 1*read1 + 1*read2 + 1*read3 + 1*read4\ngrowth =~ 0*read1 + 1*read2 + 2*read3 + 3*read4\n\nstart ~ books\ngrowth ~ books\n"),
         ],
-        options: |o| o.growth = true,
+        ordinal: &[],
+        options: |_, o| o.growth = true,
+    },
+    Example {
+        id: "course_climate",
+        title: "A course, in a room and online",
+        summary: "Do students in a room and online answer nine items the same way, and is there one general opinion behind them? Ordinal answers, two groups, a bifactor and a higher-order model. 480 cases.",
+        file: "course_climate.csv",
+        data: include_str!("../teaching/course_climate.csv"),
+        labels: &[
+            ("format", "How the course was taken"),
+            ("bel1", "I feel part of this course"),
+            ("bel2", "Others would notice if I were away"),
+            ("bel3", "I know people here"),
+            ("cla1", "I know what is expected"),
+            ("cla2", "The goals are clear"),
+            ("cla3", "Tasks are explained well"),
+            ("int1", "The topics matter to me"),
+            ("int2", "I look forward to this course"),
+            ("int3", "I talk about it with friends"),
+        ],
+        models: &[
+            ("Three topics, by format", "belonging =~ bel1 + bel2 + bel3\nclarity =~ cla1 + cla2 + cla3\ninterest =~ int1 + int2 + int3\n"),
+            ("Bifactor", "# Every item measures the general factor and its own narrower one.\nclimate =~ bel1 + bel2 + bel3 + cla1 + cla2 + cla3 + int1 + int2 + int3\nbelonging =~ bel1 + bel2 + bel3\nclarity =~ cla1 + cla2 + cla3\ninterest =~ int1 + int2 + int3\n\n# The factors are uncorrelated.\nclimate ~~ 0*belonging + 0*clarity + 0*interest\nbelonging ~~ 0*clarity + 0*interest\nclarity ~~ 0*interest\n"),
+            ("Higher-order", "belonging =~ bel1 + bel2 + bel3\nclarity =~ cla1 + cla2 + cla3\ninterest =~ int1 + int2 + int3\n\n# The higher-order factor accounts for what the factors share.\nclimate =~ belonging + clarity + interest\n"),
+        ],
+        ordinal: &["bel1", "bel2", "bel3", "cla1", "cla2", "cla3", "int1", "int2", "int3"],
+        options: |name, o| {
+            o.estimator = Estimator::Wlsmv;
+            o.std_lv = true;
+            if name.contains("by format") {
+                o.group = Some("format".into());
+            }
+        },
     },
     Example {
         id: "class_grades",
@@ -95,7 +133,8 @@ const EXAMPLES: [Example; 4] = [
         data: include_str!("../teaching/class_grades.txt"),
         labels: &[],
         models: &[("Interest and hours", "interest ~ teaching\nhours ~ interest\ngrade ~ hours + interest\n")],
-        options: |_| {},
+        ordinal: &[],
+        options: |_, _| {},
     },
 ];
 
@@ -109,7 +148,7 @@ pub fn open(id: &str, with_models: bool) -> Result<Project, String> {
     let e = EXAMPLES.iter().find(|e| e.id == id).ok_or("There is no such example.")?;
     let note = "These data were made up for learning. They describe no real people.".to_string();
     let data = if e.file.ends_with(".txt") { Data::Matrix { matrix: from_matrix(e.data)? } } else { from_csv(e)? };
-    let loaded = Loaded::new(data, Source { name: e.file.into(), sheet: None, notes: vec![note] })?;
+    let loaded = Loaded::new(data, Source { name: e.file.into(), sheet: None, notes: vec![note], ordinal: (!e.ordinal.is_empty()).then(|| e.ordinal.iter().map(|s| s.to_string()).collect()) })?;
     let mut project = Project { data: Some(loaded), ..Project::default() };
     if with_models {
         project.models = e
@@ -119,13 +158,13 @@ pub fn open(id: &str, with_models: bool) -> Result<Project, String> {
             .map(|((name, text), k)| {
                 let mut m = Model::new(k, name);
                 m.text = (*text).into();
-                (e.options)(&mut m.options);
+                (e.options)(name, &mut m.options);
                 m.refresh();
                 m
             })
             .collect();
     } else {
-        project.models.iter_mut().for_each(|m| (e.options)(&mut m.options));
+        project.models.iter_mut().for_each(|m| (e.options)("", &mut m.options));
     }
     Ok(project)
 }

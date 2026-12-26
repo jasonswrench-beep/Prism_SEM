@@ -31,7 +31,8 @@ pub fn all(model: &Model, th: &[f64], observed: &[Mat], n: &[f64], v: Option<&Ma
             .enumerate()
             .map(|(g, im)| {
                 let s = &observed[g];
-                let implied: Mat = (0..p).map(|i| im.full[i][..p].to_vec()).collect();
+                // On the scale of the observed ones, which matters for ordinal variables only.
+                let implied: Mat = (0..p).map(|i| (0..p).map(|j| im.full[i][j] * im.scale[i] * im.scale[j]).collect()).collect();
                 let raw = (0..p).map(|i| (0..p).map(|j| s[i][j] - implied[i][j]).collect()).collect();
                 let correlation = (0..p)
                     .map(|i| (0..p).map(|j| if i == j { 0.0 } else { s[i][j] / (s[i][i] * s[j][j]).sqrt() - implied[i][j] / (implied[i][i] * implied[j][j]).sqrt() }).collect())

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use prism_sem_engine::analysis::sem::matrix::MatrixData;
 use prism_sem_engine::limits;
-use prism_sem_engine::model::{Column, NumericCell};
+use prism_sem_engine::model::{Column, Measure, NumericCell};
 use prism_sem_engine::Dataset;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -36,6 +36,9 @@ pub struct Source {
     pub sheet: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The variables marked as ordinal here. None: those that the file itself says are ordinal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<Vec<String>>,
 }
 
 /// The data with what is worked out from them once, when they change.
@@ -47,6 +50,40 @@ pub struct Loaded {
     pub fingerprint: String,
     /// The number of missing values of each variable.
     missing: Vec<usize>,
+    /// The number of different values of each variable that has 2 to 20 of them, and whether they are all whole numbers.
+    categories: Vec<Option<(usize, bool)>>,
+}
+
+/// The most categories an ordinal variable or groups a model can have.
+const MOST: usize = 20;
+
+fn categories(ds: &Dataset, k: usize) -> Option<(usize, bool)> {
+    let (mut numbers, mut words): (Vec<f64>, Vec<&str>) = (Vec::new(), Vec::new());
+    match &ds.columns[k] {
+        Column::Numeric(_) => {
+            for c in ds.numeric_cells(&ds.variables[k].name).ok()? {
+                let NumericCell::Value(v) = c else { continue };
+                if !numbers.contains(&v) {
+                    numbers.push(v);
+                }
+                if numbers.len() > MOST {
+                    return None;
+                }
+            }
+        }
+        Column::Text(t) => {
+            for v in t.iter().flatten().map(|x| x.trim()).filter(|x| !x.is_empty()) {
+                if !words.contains(&v) {
+                    words.push(v);
+                }
+                if words.len() > MOST {
+                    return None;
+                }
+            }
+        }
+    }
+    let n = numbers.len() + words.len();
+    (n >= 2).then(|| (n, words.is_empty() && numbers.iter().all(|v| v.fract() == 0.0)))
 }
 
 /// FNV-1a: the same on every computer and in every version, which the standard library's hash is not.
@@ -70,7 +107,11 @@ impl Loaded {
                 .collect(),
             Data::Matrix { .. } => Vec::new(),
         };
-        Ok(Loaded { fingerprint: fingerprint(&bytes), data: Arc::new(data), source, missing })
+        let categories = match &data {
+            Data::Cases { dataset } => (0..dataset.variables.len()).map(|k| categories(dataset, k)).collect(),
+            Data::Matrix { .. } => Vec::new(),
+        };
+        Ok(Loaded { categories, fingerprint: fingerprint(&bytes), data: Arc::new(data), source, missing })
     }
 
     /// The variables a model may use.
@@ -79,6 +120,32 @@ impl Loaded {
             Data::Cases { dataset } => dataset.variables.iter().zip(dataset.columns.iter()).filter(|(_, c)| matches!(c, Column::Numeric(_))).map(|(v, _)| v.name.clone()).collect(),
             Data::Matrix { matrix } => matrix.variables.clone(),
         }
+    }
+
+    /// The variables marked as ordinal, which WLSMV treats as such.
+    pub fn ordinal(&self) -> Vec<String> {
+        let Data::Cases { dataset } = &*self.data else { return Vec::new() };
+        let marked = |name: &str, measure: Measure| self.source.ordinal.as_ref().map_or(measure == Measure::Ordinal, |o| o.iter().any(|x| x == name));
+        dataset.variables.iter().zip(&self.categories).filter(|(v, c)| c.is_some() && marked(&v.name, v.measure)).map(|(v, _)| v.name.clone()).filter(|n| self.numeric().contains(n)).collect()
+    }
+
+    /// Marks these variables as ordinal, and no others.
+    pub fn set_ordinal(&mut self, names: &[String]) -> Result<(), String> {
+        let Data::Cases { dataset } = &*self.data else { return Err("The variables of a matrix can't be ordinal: that needs the cases.".into()) };
+        for n in names {
+            let k = dataset.find(n).ok_or_else(|| format!("{n} is not in the data."))?;
+            if self.categories[k].is_none() || !matches!(&dataset.columns[k], Column::Numeric(_)) {
+                return Err(format!("{n} can't be ordinal: that takes numbers with 2 to {MOST} different values."));
+            }
+        }
+        self.source.ordinal = Some(names.to_vec());
+        Ok(())
+    }
+
+    /// The number of groups a variable makes, if it can.
+    pub fn groups(&self, name: &str) -> Option<usize> {
+        let Data::Cases { dataset } = &*self.data else { return None };
+        self.categories[dataset.find(name)?].map(|c| c.0)
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -92,19 +159,21 @@ impl Loaded {
         let common = json!({ "source": self.source.name, "sheet": self.source.sheet, "notes": self.source.notes });
         let mut v = match &*self.data {
             Data::Cases { dataset } => {
+                let ordinal = self.ordinal();
                 let variables: Vec<Value> = dataset
                     .variables
                     .iter()
                     .zip(dataset.columns.iter())
                     .zip(&self.missing)
-                    .map(|((v, c), m)| json!({ "name": v.name, "label": v.label, "numeric": matches!(c, Column::Numeric(_)), "missing_values": v.missing_values, "missing": m }))
+                    .zip(&self.categories)
+                    .map(|(((v, c), m), k)| json!({ "ordinal": ordinal.contains(&v.name), "categories": k.map(|k| k.0), "whole": k.is_some_and(|k| k.1), "name": v.name, "label": v.label, "numeric": matches!(c, Column::Numeric(_)), "missing_values": v.missing_values, "missing": m }))
                     .collect();
                 json!({ "kind": "cases", "cases": dataset.n_rows(), "variables": variables })
             }
             Data::Matrix { matrix } => json!({
                 "kind": "matrix",
                 "cases": matrix.n,
-                "variables": matrix.variables.iter().map(|n| json!({ "name": n, "label": "", "numeric": true, "missing_values": [], "missing": 0 })).collect::<Vec<_>>(),
+                "variables": matrix.variables.iter().map(|n| json!({ "name": n, "label": "", "numeric": true, "missing_values": [], "missing": 0, "ordinal": false, "categories": null, "whole": false })).collect::<Vec<_>>(),
                 "matrix": matrix.matrix, "sds": matrix.sds, "means": matrix.means,
             }),
         };

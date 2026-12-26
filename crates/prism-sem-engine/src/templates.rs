@@ -140,13 +140,25 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
         r.number("clusters").map(|g| format!(" in {} clusters", g as usize)).unwrap_or_default()
     )
     };
+    let labels: Vec<&str> = (1..=r.number("groups").unwrap_or(0.0) as usize).filter_map(|g| r.text(&format!("group.{g}.label"))).collect();
+    if !labels.is_empty() {
+        let list = |k: &str| -> Vec<String> { r.settings.get(k).and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_string).collect() };
+        let equal: Vec<String> = list("group_equal").iter().map(|k| sem::kind_words(k).to_string()).collect();
+        let free = list("group_partial");
+        text += &format!(
+            " It was fitted to {} groups at once ({}), with {}.",
+            labels.len(),
+            series(&labels.iter().enumerate().map(|(g, l)| format!("{l}, *n* = {}", r.number(&format!("group.{}.n", g + 1)).unwrap_or(0.0) as usize)).collect::<Vec<_>>()).replace(", and ", "; and "),
+            if equal.is_empty() { "nothing held equal between them".to_string() } else { format!("equal {}{}", series(&equal), if free.is_empty() { String::new() } else { format!(" except for {}", series(&free)) }) }
+        );
+    }
     if dfv > 0.0 && r.number("fit.chisq.scaled").is_some() {
         let s = |k: &str| r.number(k).map(|v| no_leading_zero(v, 3));
         // With missing data, the FIML-corrected robust indices when they were computed (else the scaled ones).
         let fiml_robust = fiml && est != "WLSMV" && r.number("fit.cfi.robust").is_some_and(f64::is_finite);
         let scaled_only = (fiml && !fiml_robust) || est == "WLSMV";
         let (cfi, tli, rmsea, kind) = if scaled_only { (s("fit.cfi.scaled")?, s("fit.tli.scaled")?, s("fit.rmsea.scaled")?, "scaled") } else { (s("fit.cfi.robust")?, s("fit.tli.robust")?, s("fit.rmsea.robust")?, "robust") };
-        let ci = if scaled_only { String::new() } else { format!(", 90% CI [{}, {}]", s("fit.rmsea.ci.lower.robust")?, s("fit.rmsea.ci.upper.robust")?) };
+        let ci = if let (true, Some(lo), Some(hi)) = (est == "WLSMV", s("fit.rmsea.ci.lower.scaled"), s("fit.rmsea.ci.upper.scaled")) { format!(", 90% CI [{lo}, {hi}]") } else if scaled_only { String::new() } else { format!(", 90% CI [{}, {}]", s("fit.rmsea.ci.lower.robust")?, s("fit.rmsea.ci.upper.robust")?) };
         text += &format!(
             " The scaled χ² test {} exact fit, χ²({}) = {}, *p* {}; {kind} CFI = {cfi}, {kind} TLI = {tli}, {kind} RMSEA = {rmsea}{ci}, SRMR = {}.",
             if r.number("fit.pvalue.scaled")? < 0.05 { "rejected" } else { "did not reject" },
@@ -216,9 +228,31 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
             v
         })
         .into_iter()
-        .filter_map(|f| Some(format!("{} ({f})", no_leading_zero(r.number(&format!("rel.omega.{f}"))?, 2))))
+        .flat_map(|f| {
+            // In each group, when there are several.
+            let one = |tag: String, of: String| Some(format!("{} ({of})", no_leading_zero(r.number(&format!("rel.omega.{tag}"))?, 2)));
+            match labels.is_empty() {
+                true => vec![one(f.clone(), f)],
+                false => labels.iter().map(|g| one(format!("{g}:{f}"), format!("{f}, {g}"))).collect(),
+            }
+        })
+        .flatten()
         .collect();
-    if !omegas.is_empty() {
+    if let (Some(name), Some(kind)) = (r.text("general.name"), r.text("general.kind")) {
+        // The reliability of a total score, and how much of it is one thing.
+        let tags: Vec<(String, String)> = if labels.is_empty() { vec![(name.to_string(), String::new())] } else { labels.iter().map(|g| (format!("{g}:{name}"), format!(" in {g}"))).collect() };
+        let said: Vec<String> = tags
+            .iter()
+            .filter_map(|(t, at)| {
+                let v = |f: &str| r.number(&format!("general.{t}.{f}")).map(|v| no_leading_zero(v, 2));
+                Some(format!("{}{at}, of which the {} factor {name} accounts for {}", v("omega")?, if kind == "bifactor" { "general" } else { "higher-order" }, v("omega_h")?))
+            })
+            .collect();
+        if !said.is_empty() {
+            text += &format!(" The reliability of the total score (ω) was {}.", said.join("; "));
+        }
+    }
+    if !omegas.is_empty() && r.text("general.kind") != Some("bifactor") {
         text += &format!(" Composite reliability (ω) was {}.", series(&omegas));
     }
     if let Some(reps) = r.number("boot.resamples") {
@@ -260,9 +294,14 @@ fn invariance_paragraph(r: &ResultBundle) -> Option<String> {
     for k in 2..=steps {
         let key = format!("step.{k}");
         let id = r.text(&format!("{key}.id"))?;
-        let pv = r.number(&format!("{key}.p"))?;
+        let pv = r.number(&format!("{key}.p")).unwrap_or(f64::NAN);
+        if !pv.is_finite() {
+            parts.push(format!("{} could not be tested against the step before", if id == "thresholds" { "equal thresholds".into() } else { format!("{id} invariance") }));
+            continue;
+        }
         parts.push(format!(
-            "{id} invariance was {} (Δχ²({}) = {}, *p* {}; ΔCFI = {}, ΔRMSEA = {})",
+            "{} {} (Δχ²({}) = {}, *p* {}; ΔCFI = {}, ΔRMSEA = {})",
+            if id == "thresholds" { "the equality of thresholds was".into() } else { format!("{id} invariance was") },
             if pv < 0.05 { "rejected" } else { "not rejected" },
             df(r.number(&format!("{key}.ddf"))?),
             num(r.number(&format!("{key}.dchisq"))?, 2),
@@ -272,14 +311,22 @@ fn invariance_paragraph(r: &ResultBundle) -> Option<String> {
         ));
     }
     Some(format!(
-        "Measurement invariance across {} was tested with increasingly constrained models{}. The configural model fit with CFI = {} and RMSEA = {}. In χ² difference tests against the preceding model, {}.",
+        "Measurement invariance across {} was tested with increasingly constrained models{}{}. The configural model fit with CFI = {} and RMSEA = {}. In χ² difference tests against the preceding model, {}.",
         // The variable's name, with its label in quotes when that differs: a label such as "Where the developer
         // works" doesn't read as the object of "across" (PS-151).
         match (r.text("group.name"), r.text("group.label")?) {
             (Some(name), label) if name != label => format!("the groups of {name} (\"{label}\")"),
             (_, label) => label.to_string(),
         },
-        if r.number("robust") == Some(1.0) { " (scaled χ² difference tests; robust fit indices)" } else { "" },
+        match (r.number("robust"), r.number("ordinal")) {
+            (_, Some(1.0)) => ", estimated by weighted least squares (WLSMV) on the ordinal items (scaled χ² difference tests; scaled fit indices)",
+            (Some(1.0), _) => " (scaled χ² difference tests; robust fit indices)",
+            _ => "",
+        },
+        {
+            let free: Vec<String> = r.settings.get("group_partial").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_string).collect();
+            if free.is_empty() { String::new() } else { format!(", with {} left free to differ (partial invariance)", series(&free)) }
+        },
         no_leading_zero(r.number("step.1.cfi")?, 3),
         no_leading_zero(r.number("step.1.rmsea")?, 3),
         series(&parts)
