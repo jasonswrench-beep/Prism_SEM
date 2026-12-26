@@ -58,10 +58,7 @@ jobs:
 
       - name: Install it and try it
         shell: pwsh
-        run: |
-          npm install --prefix "$env:RUNNER_TEMP/check" --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
-          if ($LASTEXITCODE) { exit 1 }
-          ./app/windows/check.ps1 -Installer (Get-Item out/*.exe).FullName -Tools "$env:RUNNER_TEMP/check" -Out "$env:GITHUB_WORKSPACE/pictures"
+        run: ./app/windows/as-user.ps1 -Installer (Get-Item out/*.exe).FullName -Out "$env:GITHUB_WORKSPACE/pictures"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
