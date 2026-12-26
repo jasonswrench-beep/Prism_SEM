@@ -157,15 +157,18 @@ pub fn structure(text: &str) -> Result<Diagram> {
     Ok(d)
 }
 
-pub const OBS_W: f64 = 84.0;
-pub const OBS_H: f64 = 40.0;
+pub const OBS_W: f64 = 76.0;
+pub const OBS_H: f64 = 36.0;
 pub const LAT_W: f64 = 104.0;
 pub const LAT_H: f64 = 60.0;
 
-fn size(k: NodeKind) -> (f64, f64) {
-    match k {
-        NodeKind::Observed => (OBS_W, OBS_H),
-        _ => (LAT_W, LAT_H),
+/// A node's box, wide enough for its name (about 7.5 px a character at 13 px, with more room at an ellipse's ends). The
+/// diagram editor uses the same rule (`size` in app/ui/src/diagram.ts), so an exported figure matches the screen.
+pub fn size(kind: NodeKind, name: &str) -> (f64, f64) {
+    let text = (name.chars().count() as f64 * 8.0).ceil();
+    match kind {
+        NodeKind::Observed => (OBS_W.max(text + 20.0), OBS_H),
+        _ => (LAT_W.max(text + 36.0), LAT_H),
     }
 }
 
@@ -194,10 +197,14 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
             _ => None,
         }).collect()
     };
+    // Names longer than the usual box spread the columns and rows.
+    let widest = |kinds: fn(NodeKind) -> bool, least: f64| d.nodes.iter().filter(|n| kinds(n.kind)).map(|n| size(n.kind, &n.name).0).fold(least, f64::max);
+    let obs_w = widest(|k| k == NodeKind::Observed, OBS_W);
+    let lat_w = widest(|k| k != NodeKind::Observed, LAT_W);
     let mut pos: BTreeMap<String, [f64; 2]> = BTreeMap::new();
     if levels <= 1 {
         // A row of factors with their indicators beneath, as trees (a higher-order factor above its factors).
-        fn place(d: &Diagram, n: &str, left: f64, y: f64, pos: &mut BTreeMap<String, [f64; 2]>, depth: usize) -> f64 {
+        fn place(d: &Diagram, n: &str, left: f64, y: f64, pos: &mut BTreeMap<String, [f64; 2]>, depth: usize, widths: (f64, f64)) -> f64 {
             let kids: Vec<String> = d
                 .edges
                 .iter()
@@ -207,7 +214,7 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
                     _ => None,
                 })
                 .collect();
-            let leaf = OBS_W + 16.0;
+            let leaf = widths.0 + 16.0;
             if kids.is_empty() || depth > 6 {
                 pos.entry(n.to_string()).or_insert([left + leaf / 2.0, y]);
                 return leaf;
@@ -215,21 +222,24 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
             let mut x = left;
             for k in &kids {
                 if !pos.contains_key(k) {
-                    x += place(d, k, x, y + 160.0, pos, depth + 1);
+                    x += place(d, k, x, y + 160.0, pos, depth + 1, widths);
                 }
             }
-            let width = (x - left).max(LAT_W + 20.0);
+            let width = (x - left).max(widths.1 + 20.0);
             pos.entry(n.to_string()).or_insert([left + width / 2.0, y]);
             width + 30.0
         }
         let mut x = 40.0;
         for n in &structural {
-            x += place(d, n, x, 70.0, &mut pos, 0);
+            x += place(d, n, x, 70.0, &mut pos, 0, (obs_w, lat_w));
         }
     } else {
         // The first and last columns stack their factors with the indicators on the outer side; factors in middle
         // columns sit above that, with their indicators in a row above them, clear of paths that skip a column.
-        let col_x = |l: usize| 260.0 + l as f64 * 300.0;
+        let row = structural.iter().filter(|n| level[*n] > 0 && level[*n] + 1 < levels).map(|n| indicators_of(d, n).len()).max().unwrap_or(0) as f64 * (obs_w + 12.0);
+        // Wide enough for a row of indicators to clear the next column, or the next row.
+        let gap = (240.0 + lat_w - LAT_W).max(if levels > 3 { row + 20.0 } else { row / 2.0 + lat_w / 2.0 + 10.0 });
+        let col_x = |l: usize| 230.0 + (obs_w - OBS_W) + l as f64 * gap;
         let mut y_next: Vec<f64> = (0..levels).map(|l| if l == 0 || l + 1 == levels { 230.0 } else { 150.0 }).collect();
         for n in &structural {
             let l = level[n];
@@ -238,9 +248,9 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
             if middle {
                 let cy = y_next[l];
                 pos.insert(n.clone(), [col_x(l), cy]);
-                let w = ind.len() as f64 * (OBS_W + 12.0);
+                let w = ind.len() as f64 * (obs_w + 12.0);
                 for (k, i) in ind.iter().enumerate() {
-                    pos.entry(i.clone()).or_insert([col_x(l) - w / 2.0 + (OBS_W + 12.0) * (k as f64 + 0.5), cy - LAT_H / 2.0 - 75.0]);
+                    pos.entry(i.clone()).or_insert([col_x(l) - w / 2.0 + (obs_w + 12.0) * (k as f64 + 0.5), cy - LAT_H / 2.0 - 75.0]);
                 }
                 y_next[l] = cy + 300.0;
             } else {
@@ -249,7 +259,7 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
                 pos.insert(n.clone(), [col_x(l), y0 + block / 2.0]);
                 let side = if l == 0 { -1.0 } else { 1.0 };
                 for (k, i) in ind.iter().enumerate() {
-                    pos.entry(i.clone()).or_insert([col_x(l) + side * 170.0, y0 + (OBS_H + 12.0) * (k as f64 + 0.5)]);
+                    pos.entry(i.clone()).or_insert([col_x(l) + side * (140.0 + (obs_w - OBS_W + lat_w - LAT_W) / 2.0), y0 + (OBS_H + 12.0) * (k as f64 + 0.5)]);
                 }
                 y_next[l] = y0 + block + 50.0;
             }
@@ -268,7 +278,7 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
         } else {
             n.x = x;
             n.y = bottom;
-            x += OBS_W + 20.0;
+            x += obs_w + 20.0;
         }
     }
 }
@@ -280,7 +290,7 @@ fn esc(s: &str) -> String {
 /// Where the line from a node's center toward (tx, ty) leaves its outline.
 fn boundary(n: &Node, tx: f64, ty: f64) -> (f64, f64) {
     let (dx, dy) = (tx - n.x, ty - n.y);
-    let (w, h) = size(n.kind);
+    let (w, h) = size(n.kind, &n.name);
     let t = match n.kind {
         NodeKind::Observed => {
             let sx = if dx.abs() > 1e-9 { (w / 2.0) / dx.abs() } else { f64::INFINITY };
@@ -302,7 +312,7 @@ const FONT: &str = "Arial, Helvetica, 'Liberation Sans', sans-serif";
 /// direction it bows (so two stacked boxes get a visible curve beside them).
 fn bow(a: &Node, b: &Node, px: f64, py: f64, len: f64) -> f64 {
     let ext = |n: &Node| {
-        let (w, h) = size(n.kind);
+        let (w, h) = size(n.kind, &n.name);
         px.abs() * w / 2.0 + py.abs() * h / 2.0
     };
     0.25 * len + 25.0 + ext(a).max(ext(b))
@@ -313,7 +323,7 @@ pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String 
     let pad = 30.0;
     let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for n in &d.nodes {
-        let (w, h) = size(n.kind);
+        let (w, h) = size(n.kind, &n.name);
         x0 = x0.min(n.x - w / 2.0);
         x1 = x1.max(n.x + w / 2.0);
         y0 = y0.min(n.y - h / 2.0);
@@ -342,7 +352,7 @@ pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String 
     let mut s = String::new();
     let _ = write!(
         s,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vx:.1} {vy:.1} {vw:.1} {vh:.1}" width="{vw:.0}" height="{vh:.0}" role="img" aria-label="{}" font-family="{FONT}" font-size="13"><defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker></defs><rect x="{vx:.1}" y="{vy:.1}" width="{vw:.1}" height="{vh:.1}" fill="#fff"/>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vx:.1} {vy:.1} {vw:.1} {vh:.1}" width="{vw:.0}" height="{vh:.0}" role="img" aria-label="{}" font-family="{FONT}" font-size="14"><defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker></defs><rect x="{vx:.1}" y="{vy:.1}" width="{vw:.1}" height="{vh:.1}" fill="#fff"/>"##,
         esc(alt)
     );
     let node = |name: &str| d.nodes.iter().find(|n| n.name == name);
@@ -378,7 +388,7 @@ pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String 
         s.push_str("</g>");
     }
     for n in &d.nodes {
-        let (w, h) = size(n.kind);
+        let (w, h) = size(n.kind, &n.name);
         match n.kind {
             NodeKind::Observed => {
                 let _ = write!(s, r##"<rect x="{:.1}" y="{:.1}" width="{w}" height="{h}" fill="#fff" stroke="#000" stroke-width="1.2"/>"##, n.x - w / 2.0, n.y - h / 2.0);

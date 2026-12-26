@@ -4,8 +4,20 @@
 
 Draw and test structural equation models.
 
-Prism SEM is being built. So far this repository holds the engine, the part that reads data and fits models. The app
-people will use, with its data, model and results screens, comes next. There is nothing to install yet.
+Prism SEM is being built. This repository holds the engine, which reads data and fits models, and the desktop app around
+it. There is nothing to install yet: help pages, wider testing and a Windows installer come next.
+
+## The app
+
+- **Data**: open a CSV, Excel, SPSS, Stata, SAS or JASP file, or type in a matrix from a published paper, and check the
+  variables before modeling them.
+- **Model**: draw the model, type it, or fill in a list of paths. The three stay in step, and a change to the diagram
+  leaves the rest of what you typed as it was. A checklist says what is missing before the model can be estimated.
+- **Results**: fit with notes on reading it, the diagram with estimates, effects, reliability, residuals, modification
+  indices, comparisons of the models in a project, a results paragraph, and a report for Word.
+
+A project (`.psem`) keeps the data, every model and their results in one file. The app makes no network connections.
+Starting it with the path of a project or data file opens that file, which is how another program can hand it data.
 
 ## What the engine does
 
@@ -33,6 +45,28 @@ cd crates/prism-sem-engine/tests/reference
 Rscript make_data.R
 Rscript make_reference.R
 ```
+
+## Working on it
+
+| Folder | What it is |
+| --- | --- |
+| `crates/prism-sem-engine` | Reading data, fitting models |
+| `crates/prism-sem-app` | Projects, models, results and exports: everything the window can ask for |
+| `app/ui` | The interface (React) |
+| `app/src-tauri` | The desktop window (Tauri) |
+
+To try the app in a browser, with Rust and Node installed:
+
+```
+npm --prefix app/ui ci
+npm --prefix app/ui run build
+cargo run --release -p prism-sem-app --example serve
+```
+
+and open http://127.0.0.1:4327. In a browser, files are opened and saved by typing their paths. For the desktop window,
+build the interface as above and run `cargo run` in `app/src-tauri` (Linux needs the WebKitGTK 4.1 development package).
+
+Tests: `cargo test --release`, `npm --prefix app/ui test`, and `cargo test` in `app/src-tauri`.
 
 ## License
 

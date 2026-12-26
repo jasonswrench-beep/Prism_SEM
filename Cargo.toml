@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/prism-sem-engine"]
+members = ["crates/prism-sem-engine", "crates/prism-sem-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +25,11 @@ dta = { version = "0.6.0", default-features = false }
 sas7bdat = { version = "0.9.3", default-features = false }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
+# Diagrams as PNG and PDF. svg2pdf decides the version of resvg.
+svg2pdf = "0.13.0"
+resvg = "0.45"
+# The development server only; the program itself opens no connection.
+tiny_http = "0.12"
 
 [profile.release]
 lto = "thin"

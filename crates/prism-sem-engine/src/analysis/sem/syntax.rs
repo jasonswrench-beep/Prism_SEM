@@ -123,6 +123,18 @@ fn bad(line: &str, why: &str) -> Error {
     Error::Invalid(format!("The model line \"{}\" can't be read: {why}", line.trim()))
 }
 
+/// The line (from 1) of the statement a parsing error quotes, so an editor can mark it.
+pub fn error_line(text: &str, message: &str) -> Option<usize> {
+    let quoted = message.strip_prefix("The model line \"")?.split("\" can't be read:").next()?;
+    let quoted: String = quoted.split_whitespace().collect();
+    text.lines().position(|raw| {
+        raw.split(['#', '!']).next().unwrap_or("").split(';').any(|part| {
+            let part: String = part.split_whitespace().collect();
+            !part.is_empty() && quoted.starts_with(&part)
+        })
+    }).map(|k| k + 1)
+}
+
 /// Splits the text into statements (comments removed, continued lines joined).
 fn statements(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -643,5 +655,14 @@ mod tests {
             assert!(parse(&text).is_err());
         }
         assert!(parse(&format!("y ~ a*x\nz := a{}", " + a".repeat(300))).is_ok());
+    }
+
+    #[test]
+    fn an_error_points_at_its_line() {
+        for (text, line) in [("f =~ x1 + x2\n# note\ny ~ + x", 3), ("f =~ x1 +\n  x2 + 3x\ny ~ f", 1), ("y ~ x; z w", 1)] {
+            let e = parse(text).unwrap_err().to_string();
+            assert_eq!(error_line(text, &e), Some(line), "{e}");
+        }
+        assert_eq!(error_line("", &parse("").unwrap_err().to_string()), None);
     }
 }

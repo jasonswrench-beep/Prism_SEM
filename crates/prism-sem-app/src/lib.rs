@@ -1,0 +1,584 @@
+//! The command layer of Prism SEM: everything the window asks for.
+//!
+//! The window sends a command by name with JSON arguments to [`run`]. The desktop program and the development server
+//! both call it, so what is tested in a browser is what ships. An error is a sentence that can be shown as it is.
+//!
+//! Estimation, the checks before it and the data check work on a copy of what they need, with the session unlocked, so
+//! the window can be used meanwhile.
+
+pub mod figures;
+pub mod models;
+pub mod project;
+mod recovery;
+pub mod report;
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use prism_sem_engine::analysis::sem::diagram::NodeKind;
+use prism_sem_engine::analysis::sem::edit::Edit;
+use prism_sem_engine::analysis::sem::{self, compare, matrix};
+use prism_sem_engine::analysis::screening;
+use prism_sem_engine::import::{self, TextOptions};
+use prism_sem_engine::{job, templates};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use models::{Model, Options, Stored};
+use project::{Data, Layout, Loaded, Project, Source, EXTENSION};
+use recovery::Recovery;
+
+type Answer = Result<Value, String>;
+
+#[derive(Default)]
+pub struct Session {
+    project: Project,
+    path: Option<PathBuf>,
+    dirty: bool,
+    /// Counts changes, so the recovery copy is written only when there is something new.
+    edits: u64,
+    recovery: Option<Recovery>,
+}
+
+fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
+    serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|e| format!("The program asked for something it can't do: {e}"))
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: u32,
+}
+
+#[derive(Deserialize)]
+struct PathArg {
+    path: PathBuf,
+}
+
+/// Work that runs with the session unlocked.
+enum Work {
+    Estimate(Box<Model>, Loaded),
+    Check(Box<Model>, Option<Loaded>),
+    Screen(Vec<String>, Loaded),
+}
+
+/// Runs one command.
+pub fn run(session: &Mutex<Session>, command: &str, args: Value) -> Answer {
+    let lock = || session.lock().unwrap_or_else(|e| e.into_inner());
+    match command {
+        "progress" => return Ok(json!(job::running())),
+        "cancel" => return Ok(json!({ "cancelled": job::cancel(None) })),
+        _ => {}
+    }
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(work) = lock().work(command, args.clone())? else { return lock().handle(command, args) };
+        match work {
+            Work::Check(m, d) => Ok(models::check(&m, d.as_ref())),
+            Work::Screen(variables, d) => {
+                let Data::Cases { dataset } = &*d.data else { return Err("A matrix has no cases to check.".into()) };
+                screening::run(dataset, &variables).map(|s| json!(s)).map_err(|e| e.to_string())
+            }
+            Work::Estimate(m, d) => {
+                let result = estimate(&m, &d)?;
+                let mut s = lock();
+                // The model may have been deleted while it was being estimated.
+                let Some(k) = s.project.models.iter().position(|x| x.id == m.id) else { return Err("The model was deleted.".into()) };
+                s.project.models[k].result = Some(result);
+                s.changed();
+                s.answer(m.id)
+            }
+        }
+    }));
+    caught.unwrap_or_else(|_| Err("Something went wrong inside Prism SEM, and that command was not carried out. Your project is as it was.".into()))
+}
+
+fn estimate(m: &Model, d: &Loaded) -> Result<Stored, String> {
+    let job = job::begin(&format!("Estimating {}", m.name));
+    let spec = m.spec();
+    let bundle = match &*d.data {
+        Data::Cases { dataset } => sem::run(dataset, &spec),
+        Data::Matrix { matrix } => matrix::run(matrix, &spec),
+    };
+    if job.cancelled() {
+        return Err("Estimation was stopped.".into());
+    }
+    let mut bundle = bundle.map_err(|e| e.to_string())?;
+    // The diagram is drawn when it is shown, with the variables where they are then.
+    bundle.charts.clear();
+    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), bundle })
+}
+
+impl Session {
+    /// A session that keeps a copy of unsaved work in `dir`.
+    pub fn with_recovery(dir: PathBuf) -> Self {
+        Session { recovery: Some(Recovery::new(dir)), ..Self::default() }
+    }
+
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.edits += 1;
+    }
+
+    fn replace(&mut self, project: Project, path: Option<PathBuf>) {
+        self.clear_recovery();
+        self.project = project;
+        self.path = path;
+        self.dirty = false;
+        self.edits += 1;
+    }
+
+    fn name(&self) -> String {
+        self.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "Untitled project".into(), |s| s.to_string_lossy().into_owned())
+    }
+
+    fn model(&mut self, id: u32) -> Result<&mut Model, String> {
+        self.project.models.iter_mut().find(|m| m.id == id).ok_or_else(|| "That model is no longer in the project.".into())
+    }
+
+    fn state(&self) -> Value {
+        let data = self.project.data.as_ref();
+        json!({
+            "name": self.name(), "path": self.path, "dirty": self.dirty, "data": data.map(Loaded::summary),
+            "models": self.project.models.iter().map(|m| json!({ "id": m.id, "name": m.name, "status": m.status(data) })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The project and one of its models, which is what the window shows after a change.
+    fn answer(&self, id: u32) -> Answer {
+        let m = self.project.models.iter().find(|m| m.id == id).or(self.project.models.first());
+        Ok(json!({ "state": self.state(), "model": m.map(|m| m.view(self.project.data.as_ref())) }))
+    }
+
+    fn work(&self, command: &str, args: Value) -> Result<Option<Work>, String> {
+        let one = |args: Value| -> Result<Box<Model>, String> {
+            let a: Id = parse(args)?;
+            Ok(Box::new(self.project.models.iter().find(|m| m.id == a.id).ok_or("That model is no longer in the project.")?.clone()))
+        };
+        let data = || self.project.data.clone().ok_or_else(|| "Open data or enter a matrix first.".to_string());
+        Ok(match command {
+            "check" => Some(Work::Check(one(args)?, self.project.data.clone())),
+            "estimate" => Some(Work::Estimate(one(args)?, data()?)),
+            "screen" => {
+                #[derive(Deserialize)]
+                struct A {
+                    variables: Vec<String>,
+                }
+                let a: A = parse(args)?;
+                Some(Work::Screen(a.variables, data()?))
+            }
+            _ => None,
+        })
+    }
+
+    fn handle(&mut self, command: &str, args: Value) -> Answer {
+        match command {
+            "state" => return self.answer(0),
+            "autosave" => return self.autosave(),
+            "recovery_list" => return Ok(json!(self.recovery_list())),
+            "recover" | "discard_recovery" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                }
+                let a: A = parse(args)?;
+                self.recover(&a.id, command == "recover")?;
+                return self.answer(0);
+            }
+            "new_project" => {
+                self.replace(Project::default(), None);
+                return self.answer(0);
+            }
+            "open_project" => {
+                let a: PathArg = parse(args)?;
+                let bytes = std::fs::read(&a.path).map_err(|e| format!("The project could not be opened: {e}"))?;
+                let p = Project::from_bytes(&bytes)?;
+                self.replace(p, Some(a.path));
+                return self.answer(0);
+            }
+            "save_project" => {
+                #[derive(Deserialize)]
+                struct A {
+                    path: Option<PathBuf>,
+                }
+                let a: A = parse(args)?;
+                let mut path = a.path.or_else(|| self.path.clone()).ok_or("Choose where to save the project.")?;
+                if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) {
+                    let mut p = path.into_os_string();
+                    p.push(format!(".{EXTENSION}"));
+                    path = p.into();
+                }
+                project::write_atomic(&path, &self.project.to_bytes()?)?;
+                self.path = Some(path);
+                self.dirty = false;
+                self.clear_recovery();
+                return self.answer(0);
+            }
+            _ => {}
+        }
+        if let Some(a) = self.data_command(command, &args)? {
+            return Ok(a);
+        }
+        if let Some(a) = self.model_command(command, &args)? {
+            return Ok(a);
+        }
+        self.result_command(command, args)
+    }
+
+    fn set_data(&mut self, data: Data, source: Source) -> Result<(), String> {
+        self.project.data = Some(Loaded::new(data, source)?);
+        self.changed();
+        Ok(())
+    }
+
+    fn data_command(&mut self, command: &str, args: &Value) -> Result<Option<Value>, String> {
+        let args = args.clone();
+        Ok(Some(match command {
+            "open_data" => {
+                #[derive(Deserialize)]
+                struct A {
+                    path: PathBuf,
+                    sheet: Option<String>,
+                    options: Option<TextOptions>,
+                }
+                let a: A = parse(args)?;
+                let (file, stem) = names(&a.path);
+                if a.path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) {
+                    return Err("That is a Prism SEM project. Use Open project.".into());
+                }
+                let bytes = std::fs::read(&a.path).map_err(|e| format!("The file could not be opened: {e}"))?;
+                let (ds, r) = import::read_bytes_with(&file, &stem, &bytes, a.sheet.as_deref(), a.options.as_ref()).map_err(|e| e.to_string())?;
+                if ds.n_rows() == 0 {
+                    return Err("The file has no cases in it.".into());
+                }
+                let mut notes = r.notes.clone();
+                notes.extend(r.renamed.iter().map(|(a, b)| format!("{a} is called {b} here, because names use letters, digits and _.")));
+                if r.short_rows + r.long_rows > 0 {
+                    notes.push(format!("{} rows have more or fewer values than there are names. Check that the file was read as you expect.", r.short_rows + r.long_rows));
+                }
+                let others = r.other_sheets.clone();
+                self.set_data(Data::Cases { dataset: ds }, Source { name: file, sheet: r.sheet, notes })?;
+                let mut v = self.answer(0)?;
+                v["other_sheets"] = json!(others);
+                v
+            }
+            "preview_data" => {
+                #[derive(Deserialize)]
+                struct A {
+                    path: PathBuf,
+                    #[serde(default)]
+                    options: TextOptions,
+                }
+                let a: A = parse(args)?;
+                let bytes = std::fs::read(&a.path).map_err(|e| format!("The file could not be opened: {e}"))?;
+                json!(import::preview_text(&names(&a.path).0, &bytes, &a.options).map_err(|e| e.to_string())?)
+            }
+            "open_matrix" => {
+                #[derive(Deserialize)]
+                struct A {
+                    names: Option<String>,
+                    matrix: String,
+                    sds: Option<String>,
+                    means: Option<String>,
+                    n: usize,
+                }
+                let a: A = parse(args)?;
+                let (mut variables, m) = matrix::parse(&a.matrix).map_err(|e| e.to_string())?;
+                let words = |s: &str| s.split([' ', ',', ';', '\t', '\n', '\r']).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                if let Some(given) = a.names.map(|s| words(&s)).filter(|v| !v.is_empty()) {
+                    if given.len() != m.len() {
+                        return Err(format!("There are {} names for {} variables.", given.len(), m.len()));
+                    }
+                    variables = given;
+                }
+                let numbers = |s: Option<String>, what: &str| -> Result<Option<Vec<f64>>, String> {
+                    let v = words(&s.unwrap_or_default());
+                    if v.is_empty() {
+                        return Ok(None);
+                    }
+                    v.iter().map(|w| w.parse::<f64>().map_err(|_| format!("\"{w}\" among the {what} is not a number."))).collect::<Result<Vec<_>, _>>().map(Some)
+                };
+                let data = matrix::MatrixData { sds: numbers(a.sds, "standard deviations")?, means: numbers(a.means, "means")?, variables, matrix: m, n: a.n };
+                data.covariance().map_err(|e| e.to_string())?;
+                self.set_data(Data::Matrix { matrix: data }, Source { name: "Entered matrix".into(), ..Source::default() })?;
+                self.answer(0)?
+            }
+            "data_page" => {
+                #[derive(Deserialize)]
+                struct A {
+                    start: usize,
+                    count: usize,
+                }
+                let a: A = parse(args)?;
+                json!(self.project.data.as_ref().map(|d| d.page(a.start, a.count)).unwrap_or_default())
+            }
+            "set_missing" => {
+                #[derive(Deserialize)]
+                struct A {
+                    /// Every numeric variable when left out.
+                    variables: Option<Vec<String>>,
+                    codes: Vec<f64>,
+                }
+                let a: A = parse(args)?;
+                let d = self.project.data.clone().ok_or("Open data first.")?;
+                let Data::Cases { dataset } = &*d.data else { return Err("A matrix has no missing values.".into()) };
+                let mut ds = dataset.clone();
+                for name in a.variables.unwrap_or_else(|| d.numeric()) {
+                    ds.variable_mut(&name).map_err(|e| e.to_string())?.missing_values.clone_from(&a.codes);
+                }
+                self.set_data(Data::Cases { dataset: ds }, d.source)?;
+                self.answer(0)?
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    fn model_command(&mut self, command: &str, args: &Value) -> Result<Option<Value>, String> {
+        let args = args.clone();
+        // Commands about one model name it; the rest of the arguments depend on the command.
+        let data = self.project.data.clone();
+        let id = || parse::<Id>(args.clone()).map(|a| a.id);
+        let id = match command {
+            "model" => return self.answer(id()?).map(Some),
+            "new_model" => {
+                let id = self.project.next_id();
+                let name = self.project.free_name(&format!("Model {}", self.project.models.len() + 1));
+                self.project.models.push(Model::new(id, &name));
+                id
+            }
+            "copy_model" => {
+                let new = self.project.next_id();
+                let m = self.model(id()?)?.clone();
+                let name = self.project.free_name(&format!("{} copy", m.name));
+                let at = self.project.models.iter().position(|x| x.id == m.id).map_or(0, |k| k + 1);
+                self.project.models.insert(at, m.copy(new, &name));
+                new
+            }
+            "delete_model" => {
+                let gone = id()?;
+                self.project.models.retain(|m| m.id != gone);
+                if self.project.models.is_empty() {
+                    self.project.models = Project::default().models;
+                }
+                self.project.models[0].id
+            }
+            "rename_model" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    name: String,
+                }
+                let a: A = parse(args)?;
+                let name = a.name.trim();
+                if name.is_empty() {
+                    return Err("Give the model a name.".into());
+                }
+                if self.project.models.iter().any(|m| m.id != a.id && m.name.eq_ignore_ascii_case(name)) {
+                    return Err(format!("Another model is already called {name}."));
+                }
+                self.model(a.id)?.name = name.into();
+                a.id
+            }
+            "set_text" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    text: String,
+                }
+                let a: A = parse(args)?;
+                self.model(a.id)?.set_text(&a.text);
+                a.id
+            }
+            "edit" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    edit: Edit,
+                }
+                let a: A = parse(args)?;
+                self.model(a.id)?.edit(&a.edit, data.as_ref())?;
+                a.id
+            }
+            "place" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    name: String,
+                    kind: NodeKind,
+                    at: Option<[f64; 2]>,
+                }
+                let a: A = parse(args)?;
+                self.model(a.id)?.place(a.name.trim(), a.kind, a.at, data.as_ref())?;
+                a.id
+            }
+            "move" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    places: Layout,
+                }
+                let a: A = parse(args)?;
+                self.model(a.id)?.move_to(a.places);
+                a.id
+            }
+            "auto_layout" => {
+                let id = id()?;
+                self.model(id)?.auto_layout();
+                id
+            }
+            "set_options" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    options: Options,
+                }
+                let a: A = parse(args)?;
+                self.model(a.id)?.set_options(a.options);
+                a.id
+            }
+            "undo" | "redo" => {
+                let id = id()?;
+                let m = self.model(id)?;
+                if command == "undo" {
+                    m.undo();
+                } else {
+                    m.redo();
+                }
+                id
+            }
+            _ => return Ok(None),
+        };
+        self.changed();
+        self.answer(id).map(Some)
+    }
+
+    fn stored(&self, id: u32) -> Result<(&Model, &Stored), String> {
+        let m = self.project.models.iter().find(|m| m.id == id).ok_or("That model is no longer in the project.")?;
+        m.result.as_ref().map(|r| (m, r)).ok_or_else(|| format!("{} has not been estimated yet.", m.name))
+    }
+
+    fn compared(&self, ids: &[u32]) -> Result<prism_sem_engine::ResultBundle, String> {
+        let mut chosen = Vec::new();
+        for id in ids {
+            let (m, r) = self.stored(*id)?;
+            chosen.push((m.name.clone(), &r.bundle));
+        }
+        compare::run(&chosen).map_err(|e| e.to_string())
+    }
+
+    fn result_command(&self, command: &str, args: Value) -> Answer {
+        /// What goes to Word.
+        #[derive(Deserialize)]
+        struct Out {
+            ids: Vec<u32>,
+            tables: Option<Vec<String>>,
+            #[serde(default)]
+            paragraph: bool,
+            #[serde(default)]
+            diagram: bool,
+            #[serde(default)]
+            checks: bool,
+            #[serde(default)]
+            method: bool,
+            /// Adds a comparison of the models.
+            #[serde(default)]
+            compare: bool,
+            path: Option<PathBuf>,
+            /// The date, as the window shows it.
+            date: Option<String>,
+        }
+        let data = self.project.data.as_ref();
+        match command {
+            "result" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    #[serde(default)]
+                    unstandardized: bool,
+                }
+                let a: A = parse(args)?;
+                let (m, r) = self.stored(a.id)?;
+                let f = figures::of(&r.text, &m.layout, &r.bundle, !a.unstandardized)?;
+                Ok(json!({
+                    "id": m.id, "name": m.name, "status": m.status(data), "bundle": shown(&r.bundle), "paragraph": paragraph(&r.bundle),
+                    "svg": f.svg, "alt": f.alt, "method": models::method(&r.options), "cases": report::cases_line(&r.bundle),
+                }))
+            }
+            "compare" => {
+                #[derive(Deserialize)]
+                struct A {
+                    ids: Vec<u32>,
+                }
+                let a: A = parse(args)?;
+                Ok(shown(&self.compared(&a.ids)?))
+            }
+            "export_diagram" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: u32,
+                    path: PathBuf,
+                    #[serde(default)]
+                    unstandardized: bool,
+                }
+                let a: A = parse(args)?;
+                let (m, r) = self.stored(a.id)?;
+                let f = figures::of(&r.text, &m.layout, &r.bundle, !a.unstandardized)?;
+                let bytes = match a.path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+                    Some("svg") => f.svg.into_bytes(),
+                    // 300 dots to the inch, which journals ask for.
+                    Some("png") => figures::png(&f.svg, 300.0 / 96.0)?,
+                    Some("pdf") => figures::pdf(&f.svg)?,
+                    _ => return Err("Save the diagram as .svg, .png or .pdf.".into()),
+                };
+                project::write_atomic(&a.path, &bytes)?;
+                Ok(json!({ "path": a.path }))
+            }
+            "copy" | "export_report" => {
+                let a: Out = parse(args)?;
+                let word = command == "export_report";
+                let together = if a.compare { Some(self.compared(&a.ids)?) } else { None };
+                let mut items = Vec::new();
+                for id in &a.ids {
+                    let (m, r) = self.stored(*id)?;
+                    let figure = if a.diagram && word {
+                        let f = figures::of(&r.text, &m.layout, &r.bundle, true)?;
+                        let (w, h) = figures::size(&f.svg)?;
+                        Some(report::Figure { png: figures::png(&f.svg, 300.0 / 96.0)?, title: format!("{}: Path Diagram With Standardized Estimates", m.name), alt: f.alt, width: w.into(), height: h.into() })
+                    } else {
+                        None
+                    };
+                    items.push(report::Item { title: m.name.clone(), bundle: &r.bundle, paragraph: if a.paragraph { paragraph(&r.bundle) } else { None }, stale: m.status(data) != "current", figure, tables: a.tables.as_deref(), checks: a.checks, method: a.method });
+                }
+                if let Some(c) = &together {
+                    items.push(report::Item { title: "Model comparison".into(), bundle: c, paragraph: None, stale: false, figure: None, tables: None, checks: a.checks, method: false });
+                }
+                if !word {
+                    let (html, text) = report::clipboard(&items);
+                    return Ok(json!({ "html": html, "text": text }));
+                }
+                let path = a.path.ok_or("Choose where to save the report.")?;
+                let mut meta = data.map(|d| format!("Data: {} · ", d.source.name)).unwrap_or_default();
+                meta += &a.date.map(|d| format!("{d} · ")).unwrap_or_default();
+                meta += &format!("Prism SEM {}", env!("CARGO_PKG_VERSION"));
+                project::write_atomic(&path, &report::docx(&self.name(), &meta, &items)?)?;
+                Ok(json!({ "path": path }))
+            }
+            other => Err(format!("There is no command {other}.")),
+        }
+    }
+}
+
+fn paragraph(b: &prism_sem_engine::ResultBundle) -> Option<String> {
+    b.is_ok().then(|| templates::paragraph(b)).flatten()
+}
+
+/// A result for the window, its cells written as the exports write them.
+fn shown(b: &prism_sem_engine::ResultBundle) -> Value {
+    let tables: Vec<Value> = b.tables.iter().map(|t| json!({ "id": t.id, "title": t.title, "columns": t.columns, "rows": t.rows.iter().map(|r| r.iter().map(report::cell_text).collect::<Vec<_>>()).collect::<Vec<_>>(), "footnotes": t.footnotes })).collect();
+    json!({ "title": b.title, "status": b.status, "tables": tables, "diagnostics": b.diagnostics, "method_note": b.method_note, "fields": b.fields })
+}
+
+/// A path's file name, and the name without its extension.
+fn names(p: &Path) -> (String, String) {
+    let text = |s: Option<&std::ffi::OsStr>| s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    (text(p.file_name()), text(p.file_stem()))
+}

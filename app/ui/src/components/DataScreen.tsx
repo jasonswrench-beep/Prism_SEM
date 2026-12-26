@@ -1,0 +1,326 @@
+// The data: a grid of the cases (or the matrix that was entered), and a check of them before they are modeled.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useApp } from '../app';
+import { call } from '../bridge';
+import { DATA, TEXT_FILE, pickToOpen } from '../files';
+import { bare, count, num, plural, series } from '../format';
+import type { DataInfo, Screening } from '../types';
+import { Icon } from './Icon';
+import { ImportDialog, MatrixDialog, MissingDialog, SheetDialog } from './DataDialogs';
+
+type Dialog = { kind: 'matrix' } | { kind: 'sheets'; path: string; sheets: string[] } | { kind: 'import'; path: string } | { kind: 'missing' } | null;
+
+// The file last opened, for reading it again another way. A path isn't kept in the project, which may move.
+let lastPath: string | null = null;
+let setDialog: (d: Dialog) => void = () => {};
+
+export function useOpenData() {
+  const { act, askPath, go } = useApp();
+  const openData = useCallback(async () => {
+    const path = await pickToOpen(DATA, 'Open data', askPath);
+    if (!path) return;
+    const a = await act('open_data', { path });
+    if (!a) return;
+    lastPath = path;
+    go('data');
+    if (a.other_sheets?.length) setDialog({ kind: 'sheets', path, sheets: [a.state.data?.sheet ?? '', ...a.other_sheets].filter(Boolean) });
+  }, [act, askPath, go]);
+  return { openData, enterMatrix: () => setDialog({ kind: 'matrix' }) };
+}
+
+export function DataScreen() {
+  const { state } = useApp();
+  const [dialog, set] = useState<Dialog>(null);
+  setDialog = set;
+  const { openData, enterMatrix } = useOpenData();
+  const d = state.data;
+  return (
+    <>
+      {!d ? (
+        <main className="blank">
+          <h1>Start with your data</h1>
+          <p>Open a data file, or type in a correlation or covariance matrix from a published study.</p>
+          <div className="row">
+            <button type="button" className="btn primary big" onClick={openData}>
+              <Icon name="opendata" /> Open data…
+            </button>
+            <button type="button" className="btn big" onClick={enterMatrix}>
+              <Icon name="matrix" /> Enter a matrix…
+            </button>
+          </div>
+          <p className="muted">Reads CSV, Excel, SPSS, Stata, SAS and JASP files. Your data stay on this computer.</p>
+        </main>
+      ) : (
+        <main className="body data">
+          <section className="card gridcard" aria-label="Data">
+            {d.kind === 'cases' ? <Grid key={`${d.source}-${d.sheet}`} data={d} /> : <MatrixView data={d} />}
+          </section>
+          <aside className="card pad scroll" aria-label="Data check">
+            {d.kind === 'cases' ? <DataCheck data={d} onMissing={() => set({ kind: 'missing' })} onReread={lastPath && TEXT_FILE.test(lastPath) && lastPath.endsWith(d.source) ? () => set({ kind: 'import', path: lastPath! }) : undefined} /> : <MatrixCheck data={d} />}
+          </aside>
+        </main>
+      )}
+      {dialog?.kind === 'matrix' && <MatrixDialog onClose={() => set(null)} />}
+      {dialog?.kind === 'sheets' && <SheetDialog {...dialog} onClose={() => set(null)} />}
+      {dialog?.kind === 'import' && <ImportDialog path={dialog.path} onClose={() => set(null)} />}
+      {dialog?.kind === 'missing' && d && <MissingDialog data={d} onClose={() => set(null)} />}
+    </>
+  );
+}
+
+const ROW = 32;
+const PAGE = 200;
+
+/** Only the rows in view are on the page; the rest are fetched as they are scrolled to. */
+function Grid({ data }: { data: DataInfo }) {
+  const { say } = useApp();
+  const box = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, rows: 40 });
+  const [pages, setPages] = useState<Record<number, string[][]>>({});
+  const asked = useRef(new Set<number>());
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => setView({ top: Math.floor(el.scrollTop / ROW), rows: Math.ceil(el.clientHeight / ROW) + 1 });
+    measure();
+    const o = new ResizeObserver(measure);
+    o.observe(el);
+    return () => o.disconnect();
+  }, []);
+  const first = Math.max(0, view.top - 10);
+  const last = Math.min(data.cases, view.top + view.rows + 10);
+  useEffect(() => {
+    for (let p = Math.floor(first / PAGE); p <= Math.floor(Math.max(first, last - 1) / PAGE); p++) {
+      if (asked.current.has(p)) continue;
+      asked.current.add(p);
+      call<string[][]>('data_page', { start: p * PAGE, count: PAGE }).then(
+        (rows) => setPages((x) => ({ ...x, [p]: rows })),
+        (e: Error) => say(e.message, true),
+      );
+    }
+  }, [first, last, say]);
+  const missing = useMemo(() => data.variables.map((v) => new Set(v.missing_values.map(String))), [data.variables]);
+  return (
+    <div className="grid" ref={box} tabIndex={0} role="region" aria-label={`${plural(data.cases, 'case')} of ${plural(data.variables.length, 'variable')}`} onScroll={(e) => setView((v) => ({ ...v, top: Math.floor(e.currentTarget.scrollTop / ROW) }))}>
+      <table aria-rowcount={data.cases + 1}>
+        <thead>
+          <tr aria-rowindex={1}>
+            <th scope="col">
+              <span className="sr">Case</span>
+            </th>
+            {data.variables.map((v) => (
+              <th key={v.name} scope="col" className={v.numeric ? 'n' : ''} title={v.label || undefined}>
+                {v.name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {first > 0 && <tr style={{ height: first * ROW }} aria-hidden="true" />}
+          {Array.from({ length: Math.max(0, last - first) }, (_, k) => first + k).map((r) => {
+            const row = pages[Math.floor(r / PAGE)]?.[r % PAGE];
+            return (
+              <tr key={r} aria-rowindex={r + 2} style={{ height: ROW }}>
+                <th scope="row">{r + 1}</th>
+                {data.variables.map((v, c) => {
+                  const cell = row?.[c] ?? '';
+                  return (
+                    <td key={v.name} className={`${v.numeric ? 'n' : ''}${missing[c].has(cell) ? ' miss' : ''}`}>
+                      {cell}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
+          {last < data.cases && <tr style={{ height: (data.cases - last) * ROW }} aria-hidden="true" />}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function MatrixView({ data }: { data: DataInfo }) {
+  const m = data.matrix ?? [];
+  const names = data.variables.map((v) => v.name);
+  return (
+    <div className="grid" tabIndex={0} role="region" aria-label="The matrix">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">
+              <span className="sr">Variable</span>
+            </th>
+            {names.map((n) => (
+              <th key={n} scope="col" className="n">
+                {n}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {m.map((row, i) => (
+            <tr key={names[i]}>
+              <th scope="row">{names[i]}</th>
+              {names.map((n, j) => (
+                <td key={n} className="n">
+                  {j <= i ? row[j] : ''}
+                </td>
+              ))}
+            </tr>
+          ))}
+          {([['SD', data.sds], ['Mean', data.means]] as const).map(
+            ([label, v]) =>
+              v && (
+                <tr key={label}>
+                  <th scope="row">{label}</th>
+                  {v.map((x, k) => (
+                    <td key={names[k]} className="n">
+                      {x}
+                    </td>
+                  ))}
+                </tr>
+              ),
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Point({ ok, children }: { ok: boolean; children: React.ReactNode }) {
+  return (
+    <li className={ok ? 'ok' : 'review'}>
+      <Icon name={ok ? 'check' : 'warn'} />
+      <span>
+        <span className="sr">{ok ? 'Fine: ' : 'Look at this: '}</span>
+        {children}
+      </span>
+    </li>
+  );
+}
+
+const LIMIT = 60;
+
+function DataCheck({ data, onMissing, onReread }: { data: DataInfo; onMissing: () => void; onReread?: () => void }) {
+  const { model } = useApp();
+  const numeric = useMemo(() => data.variables.filter((v) => v.numeric).map((v) => v.name), [data.variables]);
+  const inModel = useMemo(() => numeric.filter((n) => model.diagram.nodes.some((x) => x.name === n && x.kind === 'observed')), [numeric, model.diagram.nodes]);
+  const [which, setWhich] = useState<'model' | 'all'>(inModel.length > 1 ? 'model' : 'all');
+  const all = which === 'model' && inModel.length ? inModel : numeric;
+  const chosen = all.slice(0, LIMIT);
+  const [result, setResult] = useState<Screening | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const key = `${chosen.join()}|${data.source}|${data.sheet}|${data.variables.map((v) => v.missing_values.join('/')).join()}`;
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    if (!chosen.length) return setResult(null);
+    call<Screening>('screen', { variables: chosen }).then(
+      (r) => live && setResult(r),
+      (e: Error) => live && (setResult(null), setError(e.message)),
+    );
+    return () => {
+      live = false;
+    };
+    // The key holds everything the check depends on.
+  }, [key]);
+  const v = result?.variables ?? [];
+  const gone = v.filter((x) => x.missing);
+  const odd = v.filter((x) => x.non_normal && !x.near_constant);
+  const flat = v.filter((x) => x.near_constant);
+  const jointly = result?.mardia && result.mardia.kurtosis_p < 0.05;
+  return (
+    <>
+      <h2>Data check</h2>
+      {data.notes.map((n) => (
+        <p key={n} className="note">
+          {n}
+        </p>
+      ))}
+      {inModel.length > 1 && (
+        <label className="field inline">
+          Variables
+          <select className="input" value={which} onChange={(e) => setWhich(e.target.value as 'model' | 'all')}>
+            <option value="model">In {model.name}</option>
+            <option value="all">All that hold numbers</option>
+          </select>
+        </label>
+      )}
+      {error && <p className="note bad">{error}</p>}
+      {!numeric.length && <p className="note bad">No variable holds numbers, so none can be modeled.</p>}
+      {result && (
+        <>
+          <table className="apa">
+            <thead>
+              <tr>
+                <th scope="col">Variable</th>
+                <th scope="col">Mean</th>
+                <th scope="col">SD</th>
+                <th scope="col">Skew</th>
+                <th scope="col">Kurtosis</th>
+              </tr>
+            </thead>
+            <tbody>
+              {v.map((x) => (
+                <tr key={x.name} className={x.non_normal || x.near_constant ? 'flag' : undefined}>
+                  <th scope="row">{x.name}</th>
+                  <td>{num(x.mean)}</td>
+                  <td>{num(x.sd)}</td>
+                  <td>{num(x.skewness)}</td>
+                  <td>{num(x.kurtosis)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {all.length > LIMIT && <p className="muted">The first {LIMIT} of {count(all.length)} variables. Put the ones you need in a model to check those.</p>}
+          <ul className="points">
+            {gone.length ? (
+              <Point ok={false}>
+                {plural(result.cases - result.complete, 'case')} of {count(result.cases)} {result.cases - result.complete === 1 ? 'has' : 'have'} missing values ({series(gone.slice(0, 6).map((x) => `${x.name}: ${count(x.missing)}`))}
+                {gone.length > 6 ? ' and others' : ''}). Full information maximum likelihood can use {result.cases - result.complete === 1 ? 'it' : 'them'}.
+              </Point>
+            ) : (
+              <Point ok>No missing values</Point>
+            )}
+            {odd.length ? <Point ok={false}>{series(odd.map((x) => x.name))} {odd.length === 1 ? 'is' : 'are'} far from normal. Robust estimation (MLR) is the safer choice.</Point> : <Point ok>Skew and kurtosis are small for every variable</Point>}
+            {!odd.length && jointly && <Point ok={false}>Taken together the variables depart from multivariate normality (Mardia’s kurtosis, z = {num(result.mardia!.kurtosis_z)}). Robust estimation (MLR) allows for that.</Point>}
+            {flat.length ? <Point ok={false}>{series(flat.map((x) => x.name))} hardly {flat.length === 1 ? 'varies' : 'vary'}, so {flat.length === 1 ? 'it' : 'they'} can’t be modeled.</Point> : <Point ok>Every variable varies enough to use</Point>}
+            {result.outliers.length > 0 && (
+              <Point ok={false}>
+                {plural(result.outliers.length, 'unusual case')}, far from the others on these variables together: {result.outliers.slice(0, 8).map((o) => `row ${count(o.row)} (p ${o.p < 0.001 ? '< .001' : `= ${bare(o.p)}`})`).join(', ')}
+                {result.outliers.length > 8 ? ', …' : ''}
+              </Point>
+            )}
+          </ul>
+          {result.note && <p className="muted">{result.note}</p>}
+        </>
+      )}
+      <div className="row">
+        <button type="button" className="btn" onClick={onMissing}>
+          Missing-value codes…
+        </button>
+        {onReread && (
+          <button type="button" className="btn" onClick={onReread}>
+            Read the file differently…
+          </button>
+        )}
+      </div>
+    </>
+  );
+}
+
+function MatrixCheck({ data }: { data: DataInfo }) {
+  return (
+    <>
+      <h2>Data check</h2>
+      <ul className="points">
+        <Point ok>The matrix could come from real data (it is positive definite)</Point>
+        {data.sds ? <Point ok>Standard deviations are given</Point> : data.matrix?.every((r, i) => r[i] === 1) ? <Point ok={false}>These look like correlations without standard deviations. Standard errors may be wrong; add the deviations if they are published.</Point> : <Point ok>Variances and covariances are given</Point>}
+        {!data.means && <Point ok>No means, which most models don’t need</Point>}
+      </ul>
+      <p className="muted">With a matrix instead of cases, missing values, normality and outliers can’t be checked, and models are estimated by maximum likelihood.</p>
+    </>
+  );
+}

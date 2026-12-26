@@ -6,5 +6,10 @@ The engine in crates/prism-sem-engine began as the structural equation modeling 
 parts of that program it depends on (reading data files, datasets, results). Prism Statistics is licensed under the
 Apache License, Version 2.0, and has the same owner. The copied files have since been changed here.
 
+Parts of crates/prism-sem-app, app/ui and app/src-tauri are adapted from the same program.
+
+The interface includes the Inter typeface, copyright the Inter Project Authors, under the SIL Open Font License 1.1 (see
+app/ui/src/assets/fonts).
+
 Results are checked against lavaan, a separate R package. None of its code or datasets are included: the reference
 values in crates/prism-sem-engine/tests/reference were produced by running lavaan on data generated for this project.

@@ -122,8 +122,8 @@ impl MatrixData {
     }
 }
 
-pub fn run(data: &MatrixData, spec: &Spec) -> Result<ResultBundle> {
-    check_level(spec.level)?;
+/// The model set up on the matrix, for checking it before estimation or fitting it.
+pub fn prepare(data: &MatrixData, spec: &Spec) -> Result<Prepared> {
     let refuse = |what: &str| bad(format!("{what} needs the cases themselves, not a covariance matrix. Use maximum likelihood, or open the data file."));
     match spec.estimator {
         Estimator::Ml => {}
@@ -157,8 +157,13 @@ pub fn run(data: &MatrixData, spec: &Spec) -> Result<ResultBundle> {
     estimate::start(&mut model, std::slice::from_ref(&cov), std::slice::from_ref(&mean));
     let p = model.p();
     let blocks = vec![Block { group: 0, vars: (0..p).collect(), n, cov: cov.clone(), mean: mean.clone(), rows: Vec::new() }];
-    let pr = Prepared { model, blocks, h1: H1 { mean: vec![mean], cov: vec![cov] }, total: data.n, tally: Tally::default(), fiml: false, group_labels: Vec::new(), ordinal: None };
-    let mut b = report(&pr, spec)?;
+    Ok(Prepared { model, blocks, h1: H1 { mean: vec![mean], cov: vec![cov] }, total: data.n, tally: Tally::default(), fiml: false, group_labels: Vec::new(), ordinal: None })
+}
+
+pub fn run(data: &MatrixData, spec: &Spec) -> Result<ResultBundle> {
+    check_level(spec.level)?;
+    let given = data.covariance()?;
+    let mut b = report(&prepare(data, spec)?, spec)?;
     b.method_note += " The model was fitted to a covariance matrix rather than to cases, so the data could not be screened.";
     if data.sds.is_none() && (0..data.variables.len()).all(|i| (given[i][i] - 1.0).abs() < 1e-9) {
         b.diagnostics.push(Diagnostic {
