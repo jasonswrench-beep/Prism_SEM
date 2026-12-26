@@ -1,0 +1,127 @@
+# Fits every model in cases.json with lavaan and writes reference.json: the values tests/lavaan.rs compares the engine
+# with. Run from this folder, after make_data.R: Rscript make_reference.R
+library(lavaan)
+cases <- jsonlite::fromJSON("cases.json", simplifyVector = FALSE)
+tight <- list(rel.tol = 1e-13, iter.max = 10000, eval.max = 20000)
+nil <- function(x, d) if (is.null(x)) d else x
+chr <- function(x) as.character(unlist(x))
+measures <- c("npar", "chisq", "df", "pvalue", "baseline.chisq", "baseline.df", "cfi", "tli", "rmsea", "rmsea.ci.lower",
+  "rmsea.ci.upper", "rmsea.pvalue", "srmr", "aic", "bic", "logl", "unrestricted.logl", "chisq.scaled",
+  "chisq.scaling.factor", "pvalue.scaled", "baseline.chisq.scaled", "cfi.scaled", "tli.scaled", "rmsea.scaled",
+  "cfi.robust", "tli.robust", "rmsea.robust", "rmsea.ci.lower.robust", "rmsea.ci.upper.robust")
+
+# lavaan's optimizer can stop a little short of the maximum. Newton steps from its answer (the inverted information times
+# the scores) close the gap, and lavaan then works out what it reports at those estimates without optimizing again.
+polish <- function(fun, a, f) {
+  a$optim.method <- "none"
+  a$optim.force.converged <- TRUE
+  for (k in 1:4) {
+    s <- lavScores(f, ignore.constraints = TRUE, remove.duplicated = FALSE)
+    if (is.list(s)) s <- do.call(rbind, s)
+    step <- drop(lavInspect(f, "inverted.information") %*% colSums(s, na.rm = TRUE)) / nobs(f)
+    pt <- parTable(f)
+    i <- pt$free > 0
+    pt$est[i] <- pt$est[i] + step[pt$free[i]]
+    a$start <- pt
+    f <- suppressWarnings(do.call(fun, a))
+  }
+  if (max(abs(step)) > 1e-8) warning("still moving by ", max(abs(step)))
+  f
+}
+
+fit_case <- function(case) {
+  s <- case$spec
+  d <- read.csv(case$data)
+  est <- toupper(nil(s$estimator, "ml"))
+  a <- list(model = s$model, data = d, estimator = est, std.lv = nil(s$std_lv, FALSE), fixed.x = nil(s$fixed_x, TRUE))
+  if (est == "WLSMV") a$ordered <- TRUE else a <- c(a, list(control = tight, optim.force.converged = TRUE))
+  if (isTRUE(s$meanstructure)) a$meanstructure <- TRUE
+  if (identical(s$missing, "fiml")) a$missing <- "ml"
+  if (!is.null(s$group)) a$group <- s$group
+  if (length(s$group_equal)) a$group.equal <- chr(s$group_equal)
+  if (length(s$group_partial)) a$group.partial <- gsub(" ", "", chr(s$group_partial))
+  fun <- if (isTRUE(s$growth)) "growth" else "sem"
+  f <- do.call(fun, a)
+  # (Not for MLM, where the start values would also shift its baseline model.)
+  if (!est %in% c("WLSMV", "MLM")) f <- polish(fun, a, f)
+  f
+}
+key <- function(t, gl) paste0(if (length(gl) > 1) ifelse(t$group > 0, paste0(gl[pmax(t$group, 1)], ":"), "") else "", t$lhs, t$op, t$rhs)
+reference <- function(case) {
+  f <- fit_case(case)
+  gl <- lavInspect(f, "group.label")
+  pe <- parameterEstimates(f); st <- standardizedSolution(f)
+  if (is.null(pe$group)) pe$group <- 1
+  if (is.null(st$group)) st$group <- 1
+  stopifnot(identical(paste(pe$lhs, pe$op, pe$rhs), paste(st$lhs, st$op, st$rhs)))
+  par <- setNames(lapply(seq_len(nrow(pe)), function(i) list(est = pe$est[i], se = pe$se[i], std = st$est.std[i], stdse = st$se[i])), key(pe, gl))
+  fm <- fitMeasures(f)
+  fm <- fm[intersect(measures, names(fm))]
+  r2 <- lavInspect(f, "r2")
+  r2 <- if (length(gl) > 1) unlist(lapply(gl, function(g) setNames(r2[[g]], paste0(g, ":", names(r2[[g]]))))) else unlist(r2)
+  r <- list(par = par, fit = as.list(fm[is.finite(fm)]), r2 = as.list(r2))
+  # Modification indices, for complete-data ML in one group.
+  s <- case$spec
+  if (is.null(s$group) && is.null(s$missing) && is.null(s$estimator) && !isTRUE(s$growth) && fm[["df"]] > 0) {
+    mi <- tryCatch(modindices(f), error = function(e) NULL)
+    if (!is.null(mi) && nrow(mi)) { mi <- mi[mi$op %in% c("=~", "~~"), ]; r$mi <- setNames(lapply(seq_len(nrow(mi)), function(i) list(mi = mi$mi[i], epc = mi$epc[i])), paste0(mi$lhs, mi$op, mi$rhs)) }
+  }
+  # Standardized residuals (each over its standard error), for complete-data ML. Not with equality constraints across
+  # groups: lavaan 0.6 leaves the constraints out of these standard errors. In 1,200 samples simulated from the
+  # metric-invariance model the residual of var(w1) had a standard deviation of .0497; the engine gives .0493, lavaan .0343.
+  if (!length(s$group_equal) && is.null(s$missing) && is.null(s$estimator) && fm[["df"]] > 0) {
+    z <- residuals(f, type = "standardized")
+    if (length(gl) < 2) z <- list(z)
+    r$residual_z <- list()
+    for (g in seq_along(z)) {
+      m <- z[[g]]$cov
+      for (i in rownames(m)) for (j in rownames(m)) if (is.finite(m[i, j]) && abs(m[i, j]) > 1e-3 && abs(m[i, j]) < 1e3)
+        r$residual_z[[paste0(if (length(gl) > 1) paste0(g, "."), i, ".", j)]] <- m[i, j]
+    }
+  }
+  r
+}
+out <- parallel::mclapply(cases, reference, mc.cores = 4, mc.preschedule = FALSE)
+names(out) <- vapply(cases, function(case) case$id, "")
+stopifnot(!vapply(out, inherits, TRUE, "try-error"))
+
+# Measurement invariance: each step against the one before, by ML and MLR.
+d <- read.csv("factors.csv")
+three <- "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9"
+steps <- list(character(), "loadings", c("loadings", "intercepts"), c("loadings", "intercepts", "residuals"))
+inv <- list()
+for (est in c("ML", "MLR")) {
+  fits <- lapply(steps, function(e) {
+    a <- list(model = three, data = d, group = "site", estimator = est, control = tight, optim.force.converged = TRUE)
+    if (length(e)) a$group.equal <- e
+    f <- do.call("sem", a); polish("sem", a, f)
+  })
+  inv[[tolower(est)]] <- lapply(2:4, function(k) { l <- lavTestLRT(fits[[k - 1]], fits[[k]]); list(dchisq = l[2, "Chisq diff"], ddf = l[2, "Df diff"], p = l[2, "Pr(>Chisq)"]) })
+}
+
+# The same model from cases and from their covariance matrix, or correlations with standard deviations.
+v <- paste0("w", 1:9)
+S <- cov(d[v])
+g <- sem(three, sample.cov = S, sample.nobs = nrow(d), sample.mean = colMeans(d[v]), meanstructure = TRUE, control = tight, optim.force.converged = TRUE)
+pe <- parameterEstimates(g)
+matrix_case <- list(n = nrow(d), cor = lapply(1:9, function(i) unname(cov2cor(S)[i, ])), sds = unname(sqrt(diag(S))), means = unname(colMeans(d[v])), chisq = fitMeasures(g)[["chisq"]],
+  par = setNames(lapply(seq_len(nrow(pe)), function(i) list(est = pe$est[i], se = pe$se[i])), paste0(pe$lhs, pe$op, pe$rhs)))
+
+# Screening, from the textbook formulas in base R.
+k <- read.csv("skewed.csv"); X <- as.matrix(k); n <- nrow(X); p <- ncol(X)
+Z <- scale(X, scale = FALSE); G <- Z %*% solve(crossprod(Z) / n) %*% t(Z)
+g1 <- function(x) { x <- x - mean(x); m <- function(a) mean(x^a); n <- length(x); m(3) / m(2)^1.5 * sqrt(n * (n - 1)) / (n - 2) }
+g2 <- function(x) { x <- x - mean(x); m <- function(a) mean(x^a); n <- length(x); (n - 1) / ((n - 2) * (n - 3)) * ((n + 1) * (m(4) / m(2)^2 - 3) + 6) }
+d2 <- mahalanobis(X, colMeans(X), cov(X))
+b1 <- sum(G^3) / n^2; b2 <- mean(diag(G)^2)
+far <- which(pchisq(d2, p, lower.tail = FALSE) < .001); far <- far[order(-d2[far])]
+screening <- list(skewness = lapply(k, g1), kurtosis = lapply(k, g2), b1 = b1, b1_p = pchisq(n * b1 / 6, p * (p + 1) * (p + 2) / 6, lower.tail = FALSE), b2 = b2,
+  z = (b2 - p * (p + 2)) / sqrt(8 * p * (p + 2) / n), outlier_rows = as.list(unname(far)), outlier_d2 = as.list(unname(d2[far])))
+
+# A Monte Carlo interval of an indirect effect, from two million draws.
+med <- sem("m ~ a*x + w\ny ~ b*m + c*x\nab := a*b", read.csv("paths.csv"), control = tight, optim.force.converged = TRUE)
+V <- vcov(med)[c("a", "b"), c("a", "b")]; set.seed(1)
+D <- matrix(rnorm(4e6), ncol = 2) %*% chol(V)
+mc <- as.list(unname(quantile((D[, 1] + coef(med)[["a"]]) * (D[, 2] + coef(med)[["b"]]), c(.025, .975))))
+
+writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")
