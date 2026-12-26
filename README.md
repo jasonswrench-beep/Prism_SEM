@@ -5,7 +5,7 @@
 Draw and test structural equation models.
 
 Prism SEM is being built. This repository holds the engine, which reads data and fits models, and the desktop app around
-it. There is nothing to install yet: wider testing and a Windows installer come next.
+it. There is nothing to download yet: wider testing and a Windows release come next.
 
 ## The app
 
@@ -59,6 +59,7 @@ Rscript make_reference.R
 | `app/ui` | The interface (React) |
 | `app/ui/src/help/pages` | The help pages (Markdown) |
 | `app/src-tauri` | The desktop window (Tauri) |
+| `app/windows` | Trying the installed program on a Windows build machine |
 
 To try the app in a browser, with Rust and Node installed:
 
@@ -70,6 +71,8 @@ cargo run --release -p prism-sem-app --example serve
 
 and open http://127.0.0.1:4327. In a browser, files are opened and saved by typing their paths. For the desktop window,
 build the interface as above and run `cargo run` in `app/src-tauri` (Linux needs the WebKitGTK 4.1 development package).
+
+The *Windows test installer* workflow builds an installer on GitHub, installs it there and tries it. It is not signed.
 
 Tests: `cargo test --release`, `npm --prefix app/ui test`, and `cargo test` in `app/src-tauri`.
 
