@@ -1,7 +1,7 @@
 // The data: a grid of the cases (or the matrix that was entered), and a check of them before they are modeled.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { call } from '../bridge';
 import { DATA, TEXT_FILE, pickToOpen } from '../files';
 import { bare, count, num, plural, series } from '../format';

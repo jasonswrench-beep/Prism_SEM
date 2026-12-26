@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { call } from '../bridge';
 import { series } from '../format';
 import { Modal } from './Modal';

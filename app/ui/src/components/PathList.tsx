@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { edgeLabel, inWords, paramName, type DEdge, type EdgeKind } from '../diagram';
 
 const RELATIONS: { kind: EdgeKind; label: string }[] = [

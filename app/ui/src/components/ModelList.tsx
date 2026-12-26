@@ -1,4 +1,4 @@
-import { useApp } from '../app';
+import { useApp } from '../context';
 import type { Status } from '../types';
 
 export const STATUS: Record<Status, string> = { none: 'Not estimated yet', current: 'Results up to date', stale: 'Results out of date' };

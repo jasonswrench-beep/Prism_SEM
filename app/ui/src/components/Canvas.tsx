@@ -3,7 +3,7 @@
 // picks the arrow's ends), and Delete removes what is selected. Variables are rectangles and latent variables ovals.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { bounds, edgeLabel, inWords, paramName, route, sameEdge, size, type DEdge, type DNode, type NodeKind } from '../diagram';
 import { Modal } from './Modal';
 import type { Selection } from './SelectedPanel';

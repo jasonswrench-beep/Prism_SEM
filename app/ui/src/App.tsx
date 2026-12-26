@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import logo from './assets/Prism-SEM.svg';
-import { AppContext, type AppApi, type Screen } from './app';
+import { AppContext, type AppApi, type Screen } from './context';
 import { call, inTauri } from './bridge';
 import { DataScreen, useOpenData } from './components/DataScreen';
 import { ExampleDialog } from './components/ExampleDialog';

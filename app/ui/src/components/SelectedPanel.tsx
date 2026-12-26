@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { inWords, paramName, readModifier, sameEdge, setsScale, writeModifier, type DEdge } from '../diagram';
 
 export type Selection = { node: string } | { edge: DEdge } | null;

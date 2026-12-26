@@ -1,4 +1,4 @@
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { call } from '../bridge';
 import { Modal } from './Modal';
 

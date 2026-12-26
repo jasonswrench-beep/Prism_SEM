@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { call } from '../bridge';
 import { pickToSave } from '../files';
 import type { Result } from '../types';

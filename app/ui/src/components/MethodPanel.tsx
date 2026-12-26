@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import type { Options } from '../types';
 import { Modal } from './Modal';
 

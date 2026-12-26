@@ -2,7 +2,7 @@
 // syntax or as a list of paths), and on the right what is selected, whether it can be estimated, and how it will be.
 
 import { useCallback, useEffect, useState } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { call } from '../bridge';
 import { inferKind, paramName, sameEdge, type DEdge, type DNode, type EdgeKind, type NodeKind } from '../diagram';
 import type { Check } from '../types';

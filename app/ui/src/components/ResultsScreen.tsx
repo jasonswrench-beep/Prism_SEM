@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useApp } from '../app';
+import { useApp } from '../context';
 import { call } from '../bridge';
 import { copyRich, pickToSave } from '../files';
 import { bare, italics, num, pText } from '../format';

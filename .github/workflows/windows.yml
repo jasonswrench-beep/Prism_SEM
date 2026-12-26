@@ -40,11 +40,6 @@ jobs:
       - name: Interface libraries
         run: npm --prefix app/ui ci --no-audit --no-fund
 
-      - name: Tests
-        run: |
-          cargo test --release --locked
-          npm --prefix app/ui test
-
       - name: Build the installer
         working-directory: app/src-tauri
         run: |
@@ -74,3 +69,9 @@ jobs:
           name: pictures
           path: pictures/
           retention-days: 14
+
+      # Last, because they take the longest and rarely fail only here.
+      - name: Tests
+        run: |
+          cargo test --release --locked
+          npm --prefix app/ui test

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { useApp } from '../app';
+import { useApp } from '../context';
 
 /** The model as text, with line numbers and the line of a mistake marked. */
 export function SyntaxEditor() {
