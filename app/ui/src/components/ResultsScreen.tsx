@@ -51,7 +51,8 @@ let lastSection: Section = 'summary';
 
 export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   const { state, model, go, say, askPath } = useApp();
-  const [section, setSection] = useState<Section>(lastSection);
+  // Coming back, often with a model just estimated, starts from its own results and not from the invariance steps.
+  const [section, setSection] = useState<Section>(lastSection === 'invariance' ? 'summary' : lastSection);
   lastSection = section;
   const [result, setResult] = useState<Result | null>(null);
   const [raw, setRaw] = useState(false);
@@ -125,7 +126,7 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
         </section>
       ) : section === 'invariance' ? (
         <section className="card pad scroll wide">
-          <InvarianceSection key={model.id} onModel={() => ((lastSection = 'summary'), go('model'))} />
+          <InvarianceSection key={model.id} onModel={() => go('model')} />
         </section>
       ) : !r ? (
         <section className="card blank wide">
