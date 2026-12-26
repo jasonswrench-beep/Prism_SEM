@@ -22,6 +22,8 @@ pub struct Identification {
     pub excess: usize,
     /// The parameters that can't be told apart, by name.
     pub unidentified: Vec<String>,
+    #[serde(default)]
+    pub ordinal: bool,
 }
 
 impl Identification {
@@ -32,7 +34,7 @@ impl Identification {
     /// Why the model can't be estimated, in words for the user.
     pub fn message(&self) -> String {
         let few = if self.free > self.moments {
-            format!("it has {} free parameters but the data supply only {} variances, covariances and means. ", self.free, self.moments)
+            format!("it has {} free parameters but the data supply only {} {}. ", self.free, self.moments, if self.ordinal { "thresholds, correlations and other statistics" } else { "variances, covariances and means" })
         } else {
             String::new()
         };
@@ -51,6 +53,9 @@ impl Identification {
 
 /// The implied moments the data can speak to, as one vector.
 fn moments_at(model: &Model, th: &[f64]) -> Option<Vec<f64>> {
+    if !model.ordinal.is_empty() {
+        return super::ordinal::statistics(model, th);
+    }
     let p = model.p();
     let x = |i: usize| model.xvars.contains(&i);
     let mut out = Vec::new();
@@ -58,8 +63,7 @@ fn moments_at(model: &Model, th: &[f64]) -> Option<Vec<f64>> {
         let im = model.implied_full(g, th)?;
         for i in 0..p {
             for j in 0..=i {
-                // The delta parameterization fixes an ordinal variable's variance at 1.
-                if (x(i) && x(j)) || (i == j && model.ordinal.contains(&i)) {
+                if x(i) && x(j) {
                     continue;
                 }
                 out.push(im.full[i][j]);
@@ -73,13 +77,10 @@ fn moments_at(model: &Model, th: &[f64]) -> Option<Vec<f64>> {
 }
 
 pub fn check(model: &Model) -> Identification {
-    // Thresholds each have a proportion of their own, so they are always identified.
-    let mut threshold = vec![false; model.nfree];
     let mut size = vec![0.0f64; model.nfree];
     let var_of = |i: usize| model.params.iter().find(|q| q.mat == Matrix::S && q.i == i && q.j == i).map_or(1.0, |q| q.value.abs().max(1e-3));
     for q in &model.params {
         let Some(k) = q.free else { continue };
-        threshold[k] = q.mat == Matrix::T;
         size[k] = match q.mat {
             Matrix::A => (var_of(q.i) / var_of(q.j)).sqrt(),
             Matrix::S if q.i == q.j => q.value.abs().max(1e-3),
@@ -87,7 +88,7 @@ pub fn check(model: &Model) -> Identification {
             _ => var_of(q.i).sqrt(),
         };
     }
-    let used: Vec<usize> = (0..model.nfree).filter(|&k| !threshold[k]).collect();
+    let used: Vec<usize> = (0..model.nfree).collect();
     let start = model.theta();
     let mut moments = moments_at(model, &start).map_or(0, |m| m.len());
     let q = used.len();
@@ -131,12 +132,12 @@ pub fn check(model: &Model) -> Identification {
     }
     let Some((rank, part)) = best else {
         // The moments couldn't be computed near the start; estimation will say what is wrong.
-        return Identification { moments, free: q, excess: 0, unidentified: Vec::new() };
+        return Identification { moments, free: q, excess: 0, unidentified: Vec::new(), ordinal: !model.ordinal.is_empty() };
     };
     let mut unidentified: Vec<String> = Vec::new();
     for k in part {
         let name = model.params.iter().find(|p| p.free == Some(used[k])).map(|p| if model.groups > 1 { format!("{} (group {})", p.name(), p.group + 1) } else { p.name() });
         unidentified.extend(name);
     }
-    Identification { moments, free: q, excess: q - rank, unidentified }
+    Identification { moments, free: q, excess: q - rank, unidentified, ordinal: !model.ordinal.is_empty() }
 }

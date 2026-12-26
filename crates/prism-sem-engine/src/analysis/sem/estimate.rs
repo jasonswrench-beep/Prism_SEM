@@ -364,7 +364,7 @@ pub fn start(model: &mut Model, cov: &[Mat], mean: &[Vec<f64>]) {
                     }
                 }
                 Matrix::S => 0.0,
-                Matrix::T => q.value,
+                Matrix::T | Matrix::D => q.value,
                 Matrix::M => {
                     if q.i < p {
                         mean[g][q.i]

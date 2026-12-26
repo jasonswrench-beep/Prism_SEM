@@ -6,10 +6,12 @@ library(lavaan)
 cases <- jsonlite::fromJSON("cases.json", simplifyVector = FALSE)
 tight <- list(rel.tol = 1e-13, iter.max = 10000, eval.max = 20000)
 nil <- function(x, d) if (is.null(x)) d else x
+est_is <- function(s, e) identical(s$estimator, e)
 chr <- function(x) as.character(unlist(x))
 measures <- c("npar", "chisq", "df", "pvalue", "baseline.chisq", "baseline.df", "cfi", "tli", "rmsea", "rmsea.ci.lower",
   "rmsea.ci.upper", "rmsea.pvalue", "srmr", "aic", "bic", "logl", "unrestricted.logl", "chisq.scaled",
-  "chisq.scaling.factor", "pvalue.scaled", "baseline.chisq.scaled", "cfi.scaled", "tli.scaled", "rmsea.scaled",
+  "chisq.scaling.factor", "pvalue.scaled", "baseline.chisq.scaled", "cfi.scaled", "tli.scaled", "rmsea.scaled", "rmsea.ci.lower.scaled",
+  "rmsea.ci.upper.scaled", "rmsea.pvalue.scaled",
   "cfi.robust", "tli.robust", "rmsea.robust", "rmsea.ci.lower.robust", "rmsea.ci.upper.robust")
 
 # lavaan's optimizer can stop a little short of the maximum. Newton steps from its answer (the inverted information times
@@ -31,12 +33,40 @@ polish <- function(fun, a, f) {
   f
 }
 
+# The same for weighted least squares, by Gauss-Newton steps that keep to the equality constraints.
+polish_ls <- function(fun, a, f) {
+  a$optim.method <- "none"
+  a$optim.force.converged <- TRUE
+  all <- function(x) if (is.list(x)) x else list(x)
+  for (k in 1:4) {
+    D <- all(lavTech(f, "delta")); s <- all(lavTech(f, "wls.obs")); e <- all(lavTech(f, "wls.est")); W <- all(lavTech(f, "wls.v")); n <- nobs_by(f)
+    X <- do.call(rbind, D); r <- unlist(s) - unlist(e); w <- unlist(lapply(seq_along(W), function(g) (if (is.matrix(W[[g]])) diag(W[[g]]) else W[[g]]) * (n[g] - 1)))
+    pt <- parTable(f)
+    id <- pt$plabel[pt$free > 0]
+    K <- diag(length(id))
+    eq <- pt[pt$op == "==", ]
+    for (j in seq_len(nrow(eq))) { p <- match(eq$lhs[j], id); q <- match(eq$rhs[j], id); K[, p] <- K[, p] + K[, q]; K[, q] <- 0 }
+    K <- K[, colSums(abs(K)) > 0, drop = FALSE]
+    Z <- X %*% K
+    step <- drop(K %*% solve(crossprod(Z, w * Z), crossprod(Z, w * r)))
+    i <- pt$free > 0
+    pt$est[i] <- pt$est[i] + step[pt$free[i]]
+    a$start <- pt
+    f <- suppressWarnings(do.call(fun, a))
+  }
+  if (max(abs(step)) > 1e-8) warning("still moving by ", max(abs(step)))
+  f
+}
+nobs_by <- function(f) lavInspect(f, "nobs")
+
 fit_case <- function(case) {
   s <- case$spec
   d <- read.csv(case$data)
   est <- toupper(nil(s$estimator, "ml"))
   a <- list(model = s$model, data = d, estimator = est, std.lv = nil(s$std_lv, FALSE), fixed.x = nil(s$fixed_x, TRUE))
-  if (est == "WLSMV") a$ordered <- TRUE else a <- c(a, list(control = tight, optim.force.converged = TRUE))
+  a <- c(a, list(control = tight, optim.force.converged = TRUE))
+  if (est == "WLSMV") a$ordered <- if (length(s$ordered)) chr(s$ordered) else TRUE
+  if (!is.null(s$parameterization)) a$parameterization <- s$parameterization
   if (isTRUE(s$meanstructure)) a$meanstructure <- TRUE
   if (identical(s$missing, "fiml")) a$missing <- "ml"
   if (!is.null(s$group)) a$group <- s$group
@@ -44,6 +74,7 @@ fit_case <- function(case) {
   if (length(s$group_partial)) a$group.partial <- gsub(" ", "", chr(s$group_partial))
   fun <- if (isTRUE(s$growth)) "growth" else "sem"
   f <- do.call(fun, a)
+  if (est == "WLSMV") f <- polish_ls(fun, a, f)
   # (Not for MLM, where the start values would also shift its baseline model.)
   if (!est %in% c("WLSMV", "MLM")) f <- polish(fun, a, f)
   f
@@ -67,6 +98,11 @@ reference <- function(case) {
   if (is.null(s$group) && is.null(s$missing) && is.null(s$estimator) && !isTRUE(s$growth) && fm[["df"]] > 0) {
     mi <- tryCatch(modindices(f), error = function(e) NULL)
     if (!is.null(mi) && nrow(mi)) { mi <- mi[mi$op %in% c("=~", "~~"), ]; r$mi <- setNames(lapply(seq_len(nrow(mi)), function(i) list(mi = mi$mi[i], epc = mi$epc[i])), paste0(mi$lhs, mi$op, mi$rhs)) }
+  }
+  # With ordinal data, the scaled ones.
+  if (est_is(s, "wlsmv") && is.null(s$group) && fm[["df"]] > 0) {
+    mi <- modindices(f); mi <- mi[mi$op %in% c("=~", "~~"), ]
+    r$mi <- setNames(lapply(seq_len(nrow(mi)), function(i) list(mi = mi$mi.scaled[i], epc = mi$epc[i])), paste0(mi$lhs, mi$op, mi$rhs))
   }
   # Standardized residuals (each over its standard error), for complete-data ML.
   if (is.null(s$missing) && is.null(s$estimator) && fm[["df"]] > 0) {
@@ -98,6 +134,19 @@ for (est in c("ML", "MLR")) {
   })
   inv[[tolower(est)]] <- lapply(2:4, function(k) { l <- lavTestLRT(fits[[k - 1]], fits[[k]]); list(dchisq = l[2, "Chisq diff"], ddf = l[2, "Df diff"], p = l[2, "Pr(>Chisq)"]) })
 }
+
+# With ordinal data, by the scaled and shifted difference test, and the score tests of the equal loadings and thresholds.
+o <- read.csv("factors_ordinal.csv")
+ordinal_steps <- list(character(), "thresholds", c("thresholds", "loadings"), c("thresholds", "loadings", "intercepts"), c("thresholds", "loadings", "intercepts", "residuals"))
+fits <- lapply(ordinal_steps, function(e) {
+  a <- list(model = three, data = o, group = "site", estimator = "WLSMV", ordered = TRUE, parameterization = "theta", control = tight, optim.force.converged = TRUE)
+  if (length(e)) a$group.equal <- e
+  polish_ls("sem", a, suppressWarnings(do.call("sem", a)))
+})
+inv$wlsmv <- lapply(2:5, function(k) { l <- lavTestLRT(fits[[k - 1]], fits[[k]]); list(dchisq = l[2, "Chisq diff"], ddf = l[2, "Df diff"], p = l[2, "Pr(>Chisq)"]) })
+pt <- parTable(fits[[4]]); u <- lavTestScore(fits[[4]])$uni
+who <- pt[match(u$rhs, pt$plabel), ]
+ordinal_scores <- setNames(lapply(seq_len(nrow(u)), function(i) u$X2.scaled[i]), paste0(who$lhs, who$op, who$rhs))
 
 # Candidate models of the same data: the three factors, with one covariance at 0, and with two more constraints.
 nested <- c(three, paste0(three, "\nvisual ~~ 0*speed"), paste0(three, "\nvisual ~~ 0*speed\nverbal ~~ 0*speed\nw4 ~~ v*w4\nw6 ~~ v*w6"))
@@ -132,4 +181,4 @@ V <- vcov(med)[c("a", "b"), c("a", "b")]; set.seed(1)
 D <- matrix(rnorm(4e6), ncol = 2) %*% chol(V)
 mc <- as.list(unname(quantile((D[, 1] + coef(med)[["a"]]) * (D[, 2] + coef(med)[["b"]]), c(.025, .975))))
 
-writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, compared = compared, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")
+writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, ordinal_scores = ordinal_scores, compared = compared, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")

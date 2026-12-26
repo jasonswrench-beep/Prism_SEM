@@ -40,6 +40,11 @@ for (j in 1:9) {
   v <- cf[[paste0("w", j)]]
   co[[paste0("w", j)]] <- findInterval(v, quantile(v, q)) + 1L
 }
+# With them: the predictor, two indicators as they were before they were cut up, and yes-or-no versions of six items;
+# and shifts, for groups of unequal size.
+co$age <- age; co$shift <- ifelse(co$id %% 3 == 0, "Night", "Day")
+co$m8 <- cf$w8; co$m9 <- cf$w9
+for (j in 1:6) co[[paste0("b", j)]] <- as.integer(co[[paste0("w", j)]] > 2)
 save(co, "factors_ordinal.csv")
 
 # Skewed and heavy-tailed indicators of two factors, for the robust corrections.

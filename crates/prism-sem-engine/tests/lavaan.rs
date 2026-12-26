@@ -40,12 +40,16 @@ fn field(m: &str) -> String {
 /// indices; and with ordinal data lavaan's fixed scale factors and zero means.
 fn not_reported(spec: &Value, key: &str) -> bool {
     let (ord, fiml) = (spec["estimator"] == "wlsmv", spec["missing"] == "fiml" && spec["estimator"].is_null());
-    (ord || fiml) && key.ends_with(".robust") || ord && (key.contains("~*~") || key.contains("~1"))
+    // The interval of the scaled RMSEA is given with ordinal data only; the others have the robust one.
+    !ord && key.starts_with("rmsea.") && key.ends_with(".scaled") && key != "rmsea.scaled" || (ord || fiml) && key.ends_with(".robust") || ord && (key.contains("~*~") || key.contains("~1"))
 }
 
 fn check(case: &Value, want: &Value) -> (usize, Vec<String>) {
     let ds = read_file(&dir().join(case["data"].as_str().unwrap())).unwrap().0;
-    let b = sem::run(&ds, &serde_json::from_value(case["spec"].clone()).unwrap()).unwrap();
+    let b = match sem::run(&ds, &serde_json::from_value(case["spec"].clone()).unwrap()) {
+        Ok(b) => b,
+        Err(e) => return (0, vec![e.to_string()]),
+    };
     if b.status != Status::Ok {
         return (0, vec![format!("not estimated: {:?}", b.status)]);
     }
@@ -147,6 +151,36 @@ fn invariance_steps_agree_with_lavaan() {
             }
         }
     }
+}
+
+#[test]
+fn ordinal_invariance_agrees_with_lavaan() {
+    let (ds, r) = (data("factors_ordinal.csv"), read("reference.json"));
+    let run = |model: &str, more: Value| {
+        let mut s = serde_json::json!({ "model": model, "group": "site", "estimator": "wlsmv" });
+        s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        sem::invariance::run(&ds, &spec(s)).unwrap()
+    };
+    let b = run(THREE, serde_json::json!({}));
+    assert_eq!(b.number("steps"), Some(5.0));
+    for k in 0..4 {
+        let want = &r["invariance"]["wlsmv"][k];
+        for f in ["dchisq", "ddf", "p"] {
+            near(&format!("step {} {f}", k + 2), b.number(&format!("step.{}.{f}", k + 2)).unwrap(), &want[f], 0.5e-4);
+        }
+    }
+    let scores = r["ordinal_scores"].as_object().unwrap();
+    assert!(scores.len() > 30);
+    for (name, want) in scores {
+        near(name, b.number(&format!("score.scalar.{name}.South")).unwrap(), want, 0.5e-3);
+    }
+    // Identifying the factors by their variances changes nothing but makes every loading testable.
+    let c = run(THREE, serde_json::json!({ "std_lv": true }));
+    assert!((b.number("step.4.dchisq").unwrap() - c.number("step.4.dchisq").unwrap()).abs() < 1e-5);
+    assert!(b.number("score.scalar.visual=~w1.South").is_none() && c.number("score.scalar.visual=~w1.South").is_some());
+    // Two or three categories leave out the steps that can't be tested.
+    let b = run("one =~ b1 + b2 + b3 + b4", serde_json::json!({}));
+    assert_eq!((b.number("steps"), b.text("step.2.id")), (Some(2.0), Some("scalar")));
 }
 
 #[test]

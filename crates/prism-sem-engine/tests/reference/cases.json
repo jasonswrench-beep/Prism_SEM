@@ -386,5 +386,263 @@
    "model": "i =~ 1*t1 + 1*t2 + 1*t3 + 1*t4\ns =~ 0*t1 + 1*t2 + 2*t3 + 3*t4\ni + s ~ k\nt1 ~ c1\nt2 ~ c2\nt3 ~ c3\nt4 ~ c4",
    "growth": true
   }
+ },
+ {
+  "id": "ordinal_mixed",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_predictor",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nvisual ~ age\nspeed ~ visual + age",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_mixed_predictor",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9\nvisual ~ age\nspeed ~ a*visual + b*age\nab := a*b",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_mediator",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "w1 ~ age\nw4 ~ w1 + age\nm8 ~ w4 + w1",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ],
+   "parameterization": "theta"
+  }
+ },
+ {
+  "id": "ordinal_binary",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "one =~ b1 + b2 + b3\ntwo =~ b4 + b5 + b6",
+   "estimator": "wlsmv",
+   "std_lv": true
+  }
+ },
+ {
+  "id": "ordinal_configural",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": []
+  }
+ },
+ {
+  "id": "ordinal_thresholds",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_metric",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_scalar",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_strict",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts",
+    "residuals"
+   ],
+   "parameterization": "theta"
+  }
+ },
+ {
+  "id": "ordinal_partial",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ],
+   "group_partial": [
+    "w3 | t1",
+    "speed =~ w8",
+    "w5 ~1"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_metric_std",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3 + w4",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings"
+   ],
+   "std_lv": true
+  }
+ },
+ {
+  "id": "ordinal_mixed_scalar",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9\nspeed ~ visual + age",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ],
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_binary_scalar",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "one =~ b1 + b2 + b3\ntwo =~ b4 + b5 + b6",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_unequal_groups",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9\nspeed ~ visual + age",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w7"
+   ],
+   "group": "shift",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
  }
 ]

@@ -21,6 +21,8 @@ pub enum Matrix {
     M,
     /// A threshold of an ordinal variable (i: the variable, j: which threshold).
     T,
+    /// The scale factor of an ordinal variable's latent response (delta parameterization).
+    D,
 }
 
 #[derive(Debug, Clone)]
@@ -68,9 +70,11 @@ pub struct Model {
     pub meanstructure: bool,
     /// Observed variables whose moments are fixed at the sample values.
     pub xvars: Vec<usize>,
-    /// Ordinal observed variables (WLSMV): their latent responses have variance 1, so their residual variances are
-    /// 1 minus the common variance (the delta parameterization).
+    /// Ordinal observed variables (WLSMV). In the delta parameterization their latent responses have variance 1 given
+    /// the observed predictors (1/Δ² with a scale factor Δ), so their residual variances are what is left of it.
     pub ordinal: Vec<usize>,
+    /// The theta parameterization: residual variances of the latent responses are parameters, fixed at 1 unless freed.
+    pub theta_scale: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -80,6 +84,21 @@ pub struct Options {
     pub fixed_x: bool,
     /// A latent growth model (lavaan's growth()): observed intercepts fixed at 0 and latent means free.
     pub growth: bool,
+}
+
+fn kind_of(q: &Param, p: usize) -> &'static str {
+    match (q.op, q.i == q.j, q.i < p && q.j < p) {
+        ("|", ..) => "thresholds",
+        ("~*~", ..) => "scales",
+        ("=~", ..) => "loadings",
+        ("~", ..) => "regressions",
+        ("~1", ..) if q.i < p => "intercepts",
+        ("~1", ..) => "means",
+        ("~~", true, _) if q.i < p => "residuals",
+        ("~~", true, _) => "lv.variances",
+        ("~~", false, true) => "residual.covariances",
+        _ => "lv.covariances",
+    }
 }
 
 fn pick(mods: &[Modifier], group: usize, groups: usize) -> Result<Vec<Modifier>> {
@@ -198,7 +217,7 @@ impl Model {
         let exo_lat: Vec<String> = lat.iter().filter(|l| !has(&y_reg, l) && !has(&indicators, l)).cloned().collect();
         let pure_y: Vec<String> = obs.iter().chain(lat.iter()).filter(|v| has(&y_reg, v) && !has(&x_reg, v) && !has(&indicators, v)).cloned().collect();
 
-        let mut model = Model { obs: obs.clone(), lat: lat.clone(), groups, params: Vec::new(), nfree: 0, defined: Vec::new(), meanstructure, xvars: Vec::new(), ordinal: Vec::new() };
+        let mut model = Model { obs: obs.clone(), lat: lat.clone(), groups, params: Vec::new(), nfree: 0, defined: Vec::new(), meanstructure, xvars: Vec::new(), ordinal: Vec::new(), theta_scale: false };
         model.xvars = xvars_names.iter().map(|n| model.index(n).expect("observed")).collect();
         let mut labels: Vec<(String, usize)> = Vec::new();
         for g in 0..groups {
@@ -263,7 +282,7 @@ impl Model {
                 let exo = match mat {
                     Matrix::S => model.xvars.contains(&i) && model.xvars.contains(&j),
                     Matrix::M => model.xvars.contains(&i),
-                    Matrix::A | Matrix::T => false,
+                    Matrix::A | Matrix::T | Matrix::D => false,
                 };
                 let (mut fixed, mut label, mut start) = (None, None, None);
                 for m in &r.mods {
@@ -399,7 +418,7 @@ impl Model {
     /// factor means of the later groups, and with factor variances fixed at 1 equal loadings free the later groups'
     /// factor variances.
     pub fn equate(&mut self, kinds: &[String], partial: &[String], std_lv: bool) -> Result<()> {
-        const KINDS: [&str; 8] = ["loadings", "intercepts", "means", "residuals", "residual.covariances", "lv.variances", "lv.covariances", "regressions"];
+        const KINDS: [&str; 9] = ["loadings", "thresholds", "intercepts", "means", "residuals", "residual.covariances", "lv.variances", "lv.covariances", "regressions"];
         for k in kinds {
             if !KINDS.contains(&k.as_str()) {
                 return Err(Error::Invalid(format!("\"{k}\" can't be held equal across groups; use {}.", KINDS.join(", "))));
@@ -409,28 +428,18 @@ impl Model {
             return Ok(());
         }
         let p = self.p();
-        let kind_of = |q: &Param| -> &'static str {
-            match (q.op, q.i == q.j, q.i < p && q.j < p) {
-                ("=~", ..) => "loadings",
-                ("~", ..) => "regressions",
-                ("~1", ..) if q.i < p => "intercepts",
-                ("~1", ..) => "means",
-                ("~~", true, _) if q.i < p => "residuals",
-                ("~~", true, _) => "lv.variances",
-                ("~~", false, true) => "residual.covariances",
-                _ => "lv.covariances",
-            }
-        };
         let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
         let partial: Vec<String> = partial.iter().map(|s| squash(s)).collect();
         let has = |k: &str| kinds.iter().any(|x| x == k);
-        // Freed by equal intercepts or loadings.
+        // Freed by equal intercepts or loadings. A factor measured only by other factors has no intercepts of its own to
+        // fix its mean, so that stays at 0.
+        let measured: Vec<usize> = self.params.iter().filter(|q| q.op == "=~" && q.i < p).map(|q| q.j).collect();
         for q in &mut self.params {
             if q.group == 0 || q.user {
                 continue;
             }
             let latent = q.i >= p;
-            if q.op == "~1" && latent && has("intercepts") && !has("means") {
+            if q.op == "~1" && latent && measured.contains(&q.i) && has("intercepts") && !has("means") {
                 q.free = Some(usize::MAX);
             }
             if std_lv && q.op == "~~" && latent && q.i == q.j && has("loadings") && !has("lv.variances") {
@@ -448,7 +457,7 @@ impl Model {
         let first: Vec<(String, &'static str, String, usize)> = self
             .params
             .iter()
-            .filter(|q| q.group == 0 && !q.exo && has(kind_of(q)) && !partial.contains(&squash(&q.name())))
+            .filter(|q| q.group == 0 && !q.exo && has(kind_of(q, p)) && !partial.contains(&squash(&q.name())))
             .filter_map(|q| q.free.map(|k| (q.lhs.clone(), q.op, q.rhs.clone(), k)))
             .collect();
         for (lhs, op, rhs, k) in first {
@@ -464,6 +473,11 @@ impl Model {
         }
         self.renumber();
         Ok(())
+    }
+
+    /// What `equate` calls this parameter's kind.
+    pub fn kind_of(&self, q: &Param) -> &'static str {
+        kind_of(q, self.p())
     }
 
     /// The current value of every free parameter.
@@ -498,7 +512,7 @@ impl Model {
                     s[p.j][p.i] = v;
                 }
                 Matrix::M => m[p.i] = v,
-                Matrix::T => {}
+                Matrix::T | Matrix::D => {}
             }
         }
         (a, s, m)
@@ -506,32 +520,61 @@ impl Model {
 
     /// B = (I − A)⁻¹, the full covariance B S Bᵀ and the full mean B m of one group.
     pub fn implied_full(&self, g: usize, th: &[f64]) -> Option<Implied> {
+        self.implied(g, th, false)
+    }
+
+    /// The same with the fixed predictors held constant: what the statistics of ordinal variables describe.
+    pub fn implied_given_x(&self, g: usize, th: &[f64]) -> Option<Implied> {
+        self.implied(g, th, true)
+    }
+
+    fn implied(&self, g: usize, th: &[f64], given_x: bool) -> Option<Implied> {
         let t = self.t();
-        let (a, mut s, m) = self.matrices(g, th);
+        let (a, mut s, mut m) = self.matrices(g, th);
         let ia: Mat = (0..t).map(|i| (0..t).map(|j| f64::from(u8::from(i == j)) - a[i][j]).collect()).collect();
         let b = invert(&ia)?;
+        let mut scale = vec![1.0; t];
+        // The variance of each ordinal variable's latent response given the predictors.
+        for &i in &self.ordinal {
+            let mut v = 0.0;
+            for k in (0..t).filter(|k| b[i][*k] != 0.0 && !self.xvars.contains(k)) {
+                for l in (0..t).filter(|l| b[i][*l] != 0.0 && !self.xvars.contains(l)) {
+                    v += b[i][k] * s[k][l] * b[i][l];
+                }
+            }
+            if self.theta_scale {
+                scale[i] = 1.0 / v.sqrt();
+            } else {
+                // Ordinal variables are outcomes only here, so the residual variance reaches nothing else.
+                scale[i] = self.params.iter().find(|q| q.group == g && q.mat == Matrix::D && q.i == i).map_or(1.0, |q| q.free.map_or(q.value, |k| th[k]));
+                s[i][i] = 1.0 / (scale[i] * scale[i]) - (v - s[i][i]);
+            }
+        }
+        if given_x {
+            for &i in &self.xvars {
+                s[i].iter_mut().for_each(|v| *v = 0.0);
+                s.iter_mut().for_each(|r| r[i] = 0.0);
+                m[i] = 0.0;
+            }
+        }
         let bs: Mat = (0..t).map(|i| (0..t).map(|j| (0..t).map(|k| b[i][k] * s[k][j]).sum()).collect()).collect();
         let full: Mat = (0..t).map(|i| (0..t).map(|j| (0..t).map(|k| bs[i][k] * b[j][k]).sum()).collect()).collect();
         let mean: Vec<f64> = (0..t).map(|i| (0..t).map(|k| b[i][k] * m[k]).sum()).collect();
-        let mut full = full;
-        // Delta parameterization: an ordinal variable's residual variance is what makes its total variance 1. These
-        // variables are outcomes only, so their residual variance reaches nothing else.
-        for &i in &self.ordinal {
-            let common = full[i][i] - s[i][i];
-            s[i][i] = 1.0 - common;
-            full[i][i] = 1.0;
-        }
-        Some(Implied { b, full, mean, s })
+        Some(Implied { b, full, mean, s, scale })
     }
 }
 
 /// The implied moments of every variable in one group.
+#[derive(Clone)]
 pub struct Implied {
     pub b: Mat,
     pub full: Mat,
     pub mean: Vec<f64>,
     /// The S matrix (residual variances and covariances).
     pub s: Mat,
+    /// What brings each variable to the scale of the sample statistics: for an ordinal variable, one over the standard
+    /// deviation of its latent response given the observed predictors; 1 for the others.
+    pub scale: Vec<f64>,
 }
 
 /// Where a parameter sits: free parameters can sit in several places (equal labels, or both triangles of S).
@@ -569,7 +612,7 @@ impl Implied {
                     out_mean[r] += b[r][i];
                 }
             }
-            Matrix::T => {}
+            Matrix::T | Matrix::D => {}
         }
     }
 }

@@ -56,6 +56,16 @@ fn yes() -> bool {
     true
 }
 
+/// What sets the scale of an ordinal variable's latent response: its whole variance (delta) or its residual variance
+/// (theta). The fit and the standardized estimates are the same either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Parameterization {
+    #[default]
+    Delta,
+    Theta,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
     /// The model in lavaan's syntax.
@@ -106,6 +116,9 @@ pub struct Spec {
     /// With WLSMV, the ordinal variables (every observed variable when empty).
     #[serde(default)]
     pub ordered: Vec<String>,
+    /// With WLSMV, what fixes the scale of the latent responses.
+    #[serde(default)]
+    pub parameterization: Parameterization,
     /// Positions of the path diagram's variables (from the diagram editor); others are laid out automatically.
     #[serde(default)]
     pub layout: std::collections::BTreeMap<String, [f64; 2]>,
@@ -184,7 +197,7 @@ pub enum Missing {
 
 impl Default for Spec {
     fn default() -> Self {
-        Spec { model: String::new(), std_lv: false, meanstructure: false, fixed_x: true, level: 0.95, modindices: true, estimator: Estimator::Ml, h1_information: H1Information::Structured, missing: Missing::Listwise, group: None, group_equal: Vec::new(), group_partial: Vec::new(), reliability: true, bootstrap: 0, bias_corrected: false, monte_carlo: 0, seed: default_seed(), ordered: Vec::new(), layout: Default::default(), growth: false, cluster: None, chains: 3, burnin: 500, samples: 1000, prior_paths: None, prior_intercepts: None, prior_sd_rate: None }
+        Spec { model: String::new(), parameterization: Parameterization::Delta, std_lv: false, meanstructure: false, fixed_x: true, level: 0.95, modindices: true, estimator: Estimator::Ml, h1_information: H1Information::Structured, missing: Missing::Listwise, group: None, group_equal: Vec::new(), group_partial: Vec::new(), reliability: true, bootstrap: 0, bias_corrected: false, monte_carlo: 0, seed: default_seed(), ordered: Vec::new(), layout: Default::default(), growth: false, cluster: None, chains: 3, burnin: 500, samples: 1000, prior_paths: None, prior_intercepts: None, prior_sd_rate: None }
     }
 }
 
@@ -239,7 +252,7 @@ pub(crate) fn show(e: &Expr) -> String {
 
 /// The baseline (independence) model: free variances (and means), with fixed.x moments still fixed.
 fn baseline_of(model: &Model) -> Model {
-    let mut b = Model { obs: model.obs.clone(), lat: Vec::new(), groups: model.groups, params: Vec::new(), nfree: 0, defined: Vec::new(), meanstructure: model.meanstructure, xvars: model.xvars.clone(), ordinal: Vec::new() };
+    let mut b = Model { obs: model.obs.clone(), lat: Vec::new(), groups: model.groups, params: Vec::new(), nfree: 0, defined: Vec::new(), meanstructure: model.meanstructure, xvars: model.xvars.clone(), ordinal: Vec::new(), theta_scale: false };
     let p = model.p();
     // As lavaan, the observed predictors (they predict and are not predicted) keep their covariances in the baseline:
     // fixed at the sample values with fixed.x, free without.
@@ -288,11 +301,11 @@ fn label_value<'a>(model: &'a Model, values: &'a [f64], defined: &'a [f64]) -> i
 
 /// Each parameter's value at θ, followed by each defined parameter's.
 fn unstandardized(model: &Model, th: &[f64]) -> Vec<f64> {
-    let im = if model.ordinal.is_empty() { None } else { model.implied_full(0, th) };
+    let im: Vec<Option<model::Implied>> = if model.ordinal.is_empty() { vec![None; model.groups] } else { (0..model.groups).map(|g| model.implied_full(g, th)).collect() };
     let mut v: Vec<f64> = model
         .params
         .iter()
-        .map(|p| match &im {
+        .map(|p| match &im[p.group] {
             // Delta parameterization: residual variances of ordinal variables follow from the other parameters.
             Some(im) if p.mat == Matrix::S && p.i == p.j && model.ordinal.contains(&p.i) => im.s[p.i][p.i],
             _ => p.free.map_or(p.value, |k| th[k]),
@@ -322,6 +335,7 @@ fn standardized(model: &Model, th: &[f64]) -> Vec<f64> {
                 Matrix::S if p.i == p.j => val / im.full[p.i][p.i],
                 Matrix::S => val / (im.s[p.i][p.i] * im.s[p.j][p.j]).sqrt(),
                 Matrix::M | Matrix::T => val / sd(p.i),
+                Matrix::D => val,
             }
         })
         .collect();
@@ -372,8 +386,8 @@ pub struct Prepared {
     pub fiml: bool,
     /// The group labels of a multigroup model (empty with one group).
     pub group_labels: Vec<String>,
-    /// WLSMV's sample statistics.
-    pub ordinal: Option<ordinal::Sample>,
+    /// WLSMV's sample statistics, by group.
+    pub ordinal: Option<Vec<ordinal::Sample>>,
 }
 
 /// Reads the model and the cases: complete cases, or (FIML) every case with a value, in blocks by missing-data pattern.
@@ -387,25 +401,7 @@ pub fn prepare(ds: &Dataset, spec: &Spec) -> Result<Prepared> {
         return Err(Error::Invalid("The Satorra-Bentler correction (MLM) needs complete data; with missing values use MLR (robust) with full-information ML.".into()));
     }
     let opts = Options { std_lv: spec.std_lv, meanstructure: spec.meanstructure || use_fiml, fixed_x: spec.fixed_x, growth: spec.growth };
-    // Groups in order of first appearance.
-    let (group_of, group_labels): (Vec<Option<usize>>, Vec<String>) = match &spec.group {
-        Some(gname) => {
-            let (slots, levels) = categories(ds, gname)?;
-            let mut order: Vec<usize> = Vec::new();
-            for s in &slots {
-                if let Some(v) = s.value() {
-                    if !order.contains(&v) {
-                        order.push(v);
-                    }
-                }
-            }
-            if order.len() < 2 {
-                return Err(Error::Invalid(format!("The grouping variable {gname} has fewer than two groups.")));
-            }
-            (slots.iter().map(|s| s.value().map(|v| order.iter().position(|o| *o == v).expect("seen"))).collect(), order.iter().map(|&v| levels[v].label.clone()).collect())
-        }
-        None => (vec![Some(0); ds.n_rows()], Vec::new()),
-    };
+    let (group_of, group_labels) = grouping(ds, spec.group.as_deref())?;
     let groups = group_labels.len().max(1);
     let mut model = Model::build(&statements, &|n| ds.find(n).is_some() && spec.group.as_deref() != Some(n), &opts, groups)?;
     if model.obs.is_empty() {
@@ -493,122 +489,123 @@ pub fn prepare(ds: &Dataset, spec: &Spec) -> Result<Prepared> {
     Ok(Prepared { model, blocks, h1, total, tally, fiml, group_labels, ordinal: None })
 }
 
-/// WLSMV: ordinal variables, their thresholds and polychoric correlations (complete cases, one group).
+/// Each case's group and the group labels, in order of first appearance: one unnamed group without a grouping variable.
+fn grouping(ds: &Dataset, group: Option<&str>) -> Result<(Vec<Option<usize>>, Vec<String>)> {
+    let Some(gname) = group else { return Ok((vec![Some(0); ds.n_rows()], Vec::new())) };
+    let (slots, levels) = categories(ds, gname)?;
+    let mut order: Vec<usize> = Vec::new();
+    for s in &slots {
+        if let Some(v) = s.value() {
+            if !order.contains(&v) {
+                order.push(v);
+            }
+        }
+    }
+    if order.len() < 2 {
+        return Err(Error::Invalid(format!("The grouping variable {gname} has fewer than two groups.")));
+    }
+    Ok((slots.iter().map(|s| s.value().map(|v| order.iter().position(|o| *o == v).expect("seen"))).collect(), order.iter().map(|&v| levels[v].label.clone()).collect()))
+}
+
+/// WLSMV: ordinal variables, their thresholds and polychoric correlations, and what goes with them (complete cases).
 fn prepare_ordinal(ds: &Dataset, spec: &Spec, statements: Vec<syntax::Statement>) -> Result<Prepared> {
-    if spec.group.is_some() || spec.missing == Missing::Fiml || spec.bootstrap > 0 {
-        return Err(Error::Invalid("WLSMV here fits one group to complete cases, without the bootstrap.".into()));
+    if spec.missing == Missing::Fiml || spec.bootstrap > 0 {
+        return Err(Error::Invalid("WLSMV here uses complete cases, without the bootstrap.".into()));
     }
-    let opts = Options { std_lv: spec.std_lv, meanstructure: false, fixed_x: false, growth: false };
-    let mut model = Model::build(&statements, &|n| ds.find(n).is_some(), &opts, 1)?;
-    for o in &model.obs {
-        if !spec.ordered.is_empty() && !spec.ordered.contains(o) {
-            return Err(Error::Invalid(format!("With WLSMV every observed variable must be ordinal; {o} is not in the ordered list.")));
-        }
+    if spec.growth {
+        return Err(Error::Invalid("A growth model of ordinal variables needs thresholds held equal over time, which Prism SEM can't do yet. Fit it with a maximum likelihood method.".into()));
     }
+    let opts = Options { std_lv: spec.std_lv, meanstructure: true, fixed_x: true, growth: false };
+    let (group_of, group_labels) = grouping(ds, spec.group.as_deref())?;
+    let groups = group_labels.len().max(1);
+    let mut model = Model::build(&statements, &|n| ds.find(n).is_some() && spec.group.as_deref() != Some(n), &opts, groups)?;
     let p = model.p();
-    for i in 0..p {
-        if model.params.iter().any(|q| q.mat == Matrix::A && q.j == i) {
-            return Err(Error::Invalid(format!("With WLSMV the ordinal variables must be outcomes (indicators or dependent variables); {} predicts another variable.", model.obs[i])));
-        }
+    // Observed predictors enter as they are, ordinal or not, and with nothing said about their own distribution.
+    let is_ordinal: Vec<bool> = (0..p).map(|i| !model.xvars.contains(&i) && (spec.ordered.is_empty() || spec.ordered.contains(&model.obs[i]))).collect();
+    if !is_ordinal.contains(&true) {
+        return Err(Error::Invalid("None of the model's outcomes or indicators is ordinal, so WLSMV has nothing to work on. Use a maximum likelihood method, or mark the ordinal variables on the Data screen.".into()));
     }
-    if model.params.iter().any(|q| q.op == "~1") {
-        return Err(Error::Invalid("With WLSMV the means of the latent responses are fixed at 0 and thresholds are estimated instead; remove the ~1 lines.".into()));
+    if let Some(q) = model.params.iter().find(|q| q.mat == Matrix::S && model.xvars.contains(&q.i) != model.xvars.contains(&q.j)) {
+        return Err(Error::Invalid(format!("With WLSMV an observed predictor can't covary with another part of the model: remove \"{}\", or write it as a path.", q.name())));
     }
+    // An ordinal variable that predicts another passes its residual on, which only the theta parameterization describes.
+    model.theta_scale = spec.parameterization == Parameterization::Theta
+        || spec.group_equal.iter().any(|k| k == "residuals")
+        || model.params.iter().any(|q| q.mat == Matrix::A && q.j < p && is_ordinal[q.j]);
     let cols: Vec<Vec<Slot<f64>>> = model.obs.iter().map(|v| numeric(ds, v)).collect::<Result<_>>()?;
     let total = ds.n_rows();
     let mut tally = Tally::default();
-    let mut rows: Vec<Vec<f64>> = Vec::new();
+    // The values by group, variable and case.
+    let mut data: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); p]; groups];
     'case: for r in 0..total {
-        let mut row = Vec::with_capacity(p);
+        let Some(g) = group_of[r] else {
+            tally.add("group missing");
+            continue;
+        };
         for (c, name) in cols.iter().zip(&model.obs) {
             if tally.check(&c[r], name) {
                 continue 'case;
             }
-            row.push(c[r].value().expect("checked"));
         }
-        rows.push(row);
+        for (d, c) in data[g].iter_mut().zip(&cols) {
+            d.push(c[r].value().expect("checked"));
+        }
     }
-    if rows.len() < 10 {
-        return Err(Error::Invalid("Fewer than ten complete cases: too few for polychoric correlations.".into()));
-    }
-    let mut cats: Vec<Vec<usize>> = Vec::new();
-    let mut k = Vec::new();
-    for (j, name) in model.obs.iter().enumerate() {
-        let mut vals: Vec<f64> = rows.iter().map(|r| r[j]).collect();
+    let of = |g: usize| group_labels.get(g).map_or(String::new(), |l| format!(" in {l}"));
+    let mut cats = vec![0; p];
+    for i in (0..p).filter(|&i| is_ordinal[i]) {
+        let name = &model.obs[i];
+        let mut vals: Vec<f64> = data.iter().flat_map(|g| g[i].iter().copied()).collect();
         vals.sort_by(f64::total_cmp);
         vals.dedup();
         if vals.len() < 2 || vals.len() > 20 {
             return Err(Error::Invalid(format!("{name} has {} different values; an ordinal variable needs 2 to 20 ordered categories.", vals.len())));
         }
-        cats.push(rows.iter().map(|r| vals.iter().position(|v| *v == r[j]).expect("present")).collect());
-        k.push(vals.len());
-    }
-    let smp = ordinal::sample(&cats, &k).ok_or_else(|| Error::Invalid("The polychoric correlations' covariance matrix could not be computed (a pair of variables may have empty rows or columns).".into()))?;
-    // Thresholds are parameters; residual variances follow from the delta parameterization.
-    model.ordinal = (0..p).collect();
-    for q in model.params.iter_mut() {
-        if q.mat == Matrix::S && q.i == q.j && q.i < p {
-            q.free = Some(usize::MAX);
-        }
-    }
-    let mut next = 0;
-    let mut map: Vec<(usize, usize)> = Vec::new();
-    for q in model.params.iter_mut() {
-        match q.free {
-            Some(usize::MAX) => q.free = None,
-            Some(old) => {
-                let new = match map.iter().find(|(o, _)| *o == old) {
-                    Some((_, n)) => *n,
-                    None => {
-                        map.push((old, next));
-                        next += 1;
-                        next - 1
-                    }
-                };
-                q.free = Some(new);
+        cats[i] = vals.len();
+        for (g, d) in data.iter_mut().enumerate() {
+            if let Some(v) = vals.iter().find(|v| !d[i].contains(v)) {
+                return Err(Error::Invalid(format!("Nobody{} has the value {v} of {name}, so that category has no threshold there. Combine it with the one next to it.", of(g))));
             }
-            None => {}
+            d[i].iter_mut().for_each(|x| *x = vals.iter().position(|v| v == x).expect("present") as f64);
         }
     }
-    for (i, tau) in smp.tau.iter().enumerate() {
-        for (t, &v) in tau.iter().enumerate() {
-            model.params.push(Param { group: 0, lhs: model.obs[i].clone(), op: "|", rhs: format!("t{}", t + 1), label: None, free: Some(next), value: v, start_given: true, user: false, exo: false, mat: Matrix::T, i, j: t });
-            next += 1;
+    let mut samples = Vec::new();
+    for (g, d) in data.iter().enumerate() {
+        if d[0].len() < 10 {
+            return Err(Error::Invalid(format!("Fewer than ten complete cases{}: too few for polychoric correlations.", of(g))));
         }
+        samples.push(ordinal::sample(d, &model.xvars, &cats).ok_or_else(|| Error::Invalid(format!("The correlations of the ordinal variables{} or their precision could not be worked out: a pair of variables may leave most combinations of answers empty, or a variable may be constant.", of(g))))?);
     }
-    model.nfree = next;
-    estimate::start(&mut model, std::slice::from_ref(&smp.r), &[vec![0.0; p]]);
-    let n = rows.len() as f64;
-    let blocks = vec![Block { group: 0, vars: (0..p).collect(), n, cov: smp.r.clone(), mean: vec![0.0; p], rows: Vec::new() }];
-    let h1 = H1 { mean: vec![vec![0.0; p]], cov: vec![smp.r.clone()] };
-    Ok(Prepared { model, blocks, h1, total, tally, fiml: false, group_labels: Vec::new(), ordinal: Some(smp) })
+    ordinal::setup(&mut model, &cats, &samples, &spec.group_equal, &spec.group_partial, spec.std_lv)?;
+    let h1 = H1 { mean: samples.iter().map(|s| s.mean.clone()).collect(), cov: samples.iter().map(|s| s.cov.clone()).collect() };
+    estimate::start(&mut model, &h1.cov, &h1.mean);
+    let blocks = samples.iter().enumerate().map(|(g, s)| Block { group: g, vars: (0..p).collect(), n: s.n, cov: s.cov.clone(), mean: s.mean.clone(), rows: Vec::new() }).collect();
+    Ok(Prepared { model, blocks, h1, total, tally, fiml: false, group_labels, ordinal: Some(samples) })
 }
 
 /// WLSMV's fit and its measures.
-fn core_ordinal(pr: &Prepared, smp: &ordinal::Sample) -> std::result::Result<Core, &'static str> {
-    let d = ordinal::fit(&pr.model, smp).ok_or("The model could not be estimated by DWLS (a weight matrix or Δ'WΔ is singular); check that the model is identified.")?;
+fn core_ordinal(pr: &Prepared, smp: &[ordinal::Sample]) -> std::result::Result<Core, &'static str> {
+    let d = ordinal::fit(&pr.model, smp).ok_or("The model could not be estimated by weighted least squares; check that it is identified, or that no pair of variables is almost perfectly related.")?;
     let (bchisq, bdf, ba, bb) = ordinal::baseline(smp).ok_or("The baseline model could not be computed.")?;
     let mut model = pr.model.clone();
     model.set_theta(&d.fit.theta);
-    let n = smp.n;
+    let n: f64 = smp.iter().map(|s| s.n).sum();
+    let groups = smp.len() as f64;
     let df = d.df;
     let t = d.a * d.chisq + d.b;
     let tb = ba * bchisq + bb;
-    // RMSEA with N − 1, as lavaan for least-squares estimators.
-    let nr = n - 1.0;
+    // RMSEA with N − 1 per group, as lavaan for least-squares estimators.
+    let nr = (n - groups) / groups;
     let rm = |x2: f64| if df > 0.0 { ((x2 - df) / (nr * df)).max(0.0).sqrt() } else { 0.0 };
-    let rmsea_ci = |x2: f64| -> (f64, f64) { if df > 0.0 { (((estimate::ncp_for(x2, df, 0.95)) / (nr * df)).sqrt(), ((estimate::ncp_for(x2, df, 0.05)) / (nr * df)).sqrt()) } else { (0.0, 0.0) } };
-    let (lo, hi) = rmsea_ci(d.chisq);
-    // SRMR from the correlation residuals (off the diagonal).
-    let im = model.implied_full(0, &d.fit.theta).ok_or("The implied correlations could not be computed.")?;
-    let p = model.p();
-    let mut ss = 0.0;
-    for i in 0..p {
-        for j in 0..i {
-            ss += (smp.r[i][j] - im.full[i][j]).powi(2);
-        }
+    let interval = |x2: f64| -> (f64, f64) { if df > 0.0 { (((estimate::ncp_for(x2, df, 0.95)) / (nr * df)).sqrt(), ((estimate::ncp_for(x2, df, 0.05)) / (nr * df)).sqrt()) } else { (0.0, 0.0) } };
+    let close = |x2: f64| if df > 0.0 { 1.0 - estimate::pnchisq(x2, df, 0.05f64.powi(2) * nr * df) } else { f64::NAN };
+    let (lo, hi) = interval(d.chisq);
+    let (slo, shi) = interval(t);
+    // SRMR from the residual correlations, given the predictors.
+    let mut srmr = 0.0;
+    for (g, s) in smp.iter().enumerate() {
+        srmr += s.n / n * ordinal::srmr(&model, s, g, &d.fit.theta).ok_or("The implied correlations could not be computed.")?;
     }
-    let srmr = (ss / (p * (p + 1) / 2) as f64).sqrt();
     let m = Measures {
         chisq: d.chisq,
         df,
@@ -620,7 +617,7 @@ fn core_ordinal(pr: &Prepared, smp: &ordinal::Sample) -> std::result::Result<Cor
         rmsea: rm(d.chisq),
         rmsea_lo: lo,
         rmsea_hi: hi,
-        rmsea_p: if df > 0.0 { 1.0 - estimate::pnchisq(d.chisq, df, 0.05f64.powi(2) * nr * df) } else { f64::NAN },
+        rmsea_p: close(d.chisq),
         srmr,
         logl: f64::NAN,
         logl_sat: f64::NAN,
@@ -635,6 +632,9 @@ fn core_ordinal(pr: &Prepared, smp: &ordinal::Sample) -> std::result::Result<Cor
             cfi: cfi_of(t, df, tb, bdf),
             tli: tli_of(t, df, tb, bdf),
             rmsea: rm(t),
+            rmsea_lo: slo,
+            rmsea_hi: shi,
+            rmsea_p: close(t),
             cfi_robust: f64::NAN,
             tli_robust: f64::NAN,
             rmsea_robust: f64::NAN,
@@ -737,6 +737,9 @@ struct Scaled {
     cfi: f64,
     tli: f64,
     rmsea: f64,
+    rmsea_lo: f64,
+    rmsea_hi: f64,
+    rmsea_p: f64,
     cfi_robust: f64,
     tli_robust: f64,
     rmsea_robust: f64,
@@ -850,6 +853,9 @@ fn measures(pr: &Prepared, th: &[f64], f: f64, scaling: Option<f64>, estimator: 
                 cfi: cfi_of(t, df, tb, base_df),
                 tli: tli_of(t, df, tb, base_df),
                 rmsea: rm((t - df).max(0.0)),
+                rmsea_lo: f64::NAN,
+                rmsea_hi: f64::NAN,
+                rmsea_p: f64::NAN,
                 cfi_robust: if finite && xb3.is_finite() { cfi_of(x3, c3 * df, xb3, cb3 * base_df) } else { f64::NAN },
                 tli_robust: 1.0 - (x3 - c3 * df) * base_df / ((xb3 - cb3 * base_df) * df),
                 rmsea_robust: if finite { ((x3 / n) / df - c3 / n).max(0.0).sqrt() * g.sqrt() } else { f64::NAN },
@@ -913,44 +919,65 @@ fn candidates(model: &Model) -> Vec<(String, Place)> {
     out
 }
 
+/// A test of one equality constraint across groups.
+pub(crate) struct ScoreTest {
+    pub name: String,
+    /// The kind of parameter, as `group_equal` names it.
+    pub kind: &'static str,
+    /// The group whose copy would be freed.
+    pub group: usize,
+    pub chisq: f64,
+    /// How far that copy would move.
+    pub epc: f64,
+}
+
 /// Univariate score tests of the equality constraints across groups (as lavaan's lavTestScore, PS-150): for each
 /// parameter held equal across groups and each group after the first that shares it, the χ²(1) statistic for letting
 /// that group's copy differ, from the expected information at the constrained estimates (the modification index of
-/// the released copy). Returns (parameter, group, χ²).
-pub(crate) fn score_tests(model: &Model, blocks: &[estimate::Block], th: &[f64]) -> Vec<(String, usize, f64)> {
-    let n = estimate::total_n(blocks);
+/// the released copy).
+pub(crate) fn score_tests(model: &Model, pr: &Prepared, th: &[f64]) -> Vec<ScoreTest> {
     let places = estimate::places(model);
-    let mut tests: Vec<(String, usize, Vec<Place>)> = Vec::new();
+    let mut tests: Vec<(&Param, usize, Vec<Place>)> = Vec::new();
     for (k, set) in places.iter().enumerate() {
         let mut groups: Vec<usize> = set.iter().map(|pl| pl.group).collect();
         groups.sort_unstable();
         groups.dedup();
         for &g in groups.iter().skip(1) {
             let Some(p) = model.params.iter().find(|p| p.free == Some(k) && p.group == g) else { continue };
-            tests.push((p.name(), g, set.iter().filter(|pl| pl.group == g).copied().collect()));
+            tests.push((p, g, set.iter().filter(|pl| pl.group == g).copied().collect()));
         }
     }
     if tests.is_empty() {
         return Vec::new();
     }
     let extra: Vec<Vec<Place>> = tests.iter().map(|t| t.2.clone()).collect();
-    let Some((g, h)) = estimate::gradient_info(model, blocks, th, &extra) else { return Vec::new() };
-    let q = model.nfree;
-    let Some(hi) = invert(&h[..q].iter().map(|r| r[..q].to_vec()).collect::<Vec<_>>()) else { return Vec::new() };
-    let mut out = Vec::new();
-    for (c, (name, group, _)) in tests.into_iter().enumerate() {
-        let k = q + c;
-        let mut cond = h[k][k];
-        for a in 0..q {
-            for d in 0..q {
-                cond -= h[k][a] * hi[a][d] * h[d][k];
-            }
-        }
-        if cond > 1e-10 * h[k][k].abs().max(1e-300) {
-            out.push((name, group, n * g[k] * g[k] / (2.0 * cond)));
-        }
+    let values = extra_scores(model, pr, th, &extra).unwrap_or_default();
+    tests.into_iter().zip(values).filter_map(|((p, group, _), v)| v.map(|(chisq, epc)| ScoreTest { name: p.name(), kind: model.kind_of(p), group, chisq, epc })).collect()
+}
+
+/// For each set of places, the χ²(1) test of freeing it and the change expected in it; None where the free parameters
+/// already do its work.
+fn extra_scores(model: &Model, pr: &Prepared, th: &[f64], extra: &[Vec<Place>]) -> Option<Vec<Option<(f64, f64)>>> {
+    if let Some(smp) = &pr.ordinal {
+        return ordinal::scores(model, smp, th, extra);
     }
-    out
+    let n = estimate::total_n(&pr.blocks);
+    let (g, h) = estimate::gradient_info(model, &pr.blocks, th, extra)?;
+    let q = model.nfree;
+    let hi = invert(&h[..q].iter().map(|r| r[..q].to_vec()).collect::<Vec<_>>())?;
+    Some(
+        (q..q + extra.len())
+            .map(|k| {
+                let mut cond = h[k][k];
+                for a in 0..q {
+                    for d in 0..q {
+                        cond -= h[k][a] * hi[a][d] * h[d][k];
+                    }
+                }
+                (cond > 1e-10 * h[k][k].abs().max(1e-300)).then(|| (n * g[k] * g[k] / (2.0 * cond), -g[k] / cond))
+            })
+            .collect(),
+    )
 }
 
 /// A fitted model: estimates, their covariance, the test's scaling factor (MLM, MLR) and the fit measures.
@@ -1245,6 +1272,9 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
             ("fit.cfi.scaled", sc.cfi),
             ("fit.tli.scaled", sc.tli),
             ("fit.rmsea.scaled", sc.rmsea),
+            ("fit.rmsea.ci.lower.scaled", sc.rmsea_lo),
+            ("fit.rmsea.ci.upper.scaled", sc.rmsea_hi),
+            ("fit.rmsea.pvalue.scaled", sc.rmsea_p),
             ("fit.cfi.robust", sc.cfi_robust),
             ("fit.tli.robust", sc.tli_robust),
             ("fit.rmsea.robust", sc.rmsea_robust),
@@ -1435,35 +1465,19 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
     }
 
     // Modification indices.
-    if spec.modindices && m.df > 0.0 && pr.ordinal.is_none() {
+    if spec.modindices && m.df > 0.0 {
         let cands = candidates(&model);
-        if let Some((g, h)) = estimate::gradient_info(&model, &blocks, &th, &cands.iter().map(|(_, pl)| vec![*pl]).collect::<Vec<_>>()) {
-            let q = model.nfree;
-            let hi = invert(&h[..q].iter().map(|r| r[..q].to_vec()).collect::<Vec<_>>());
+        if let Some(values) = extra_scores(&model, pr, &th, &cands.iter().map(|(_, pl)| vec![*pl]).collect::<Vec<_>>()) {
             let imp: Vec<_> = (0..model.groups).map(|gi| model.implied_full(gi, &th)).collect();
             let mut mis: Vec<(String, f64, f64, f64)> = Vec::new();
-            if let Some(hi) = hi {
-                for (c, (name, pl)) in cands.iter().enumerate() {
-                    let k = q + c;
-                    let mut cond = h[k][k];
-                    for a in 0..q {
-                        for d in 0..q {
-                            cond -= h[k][a] * hi[a][d] * h[d][k];
-                        }
-                    }
-                    if cond <= 1e-10 * h[k][k].abs().max(1e-300) {
-                        continue;
-                    }
-                    let mi = n * g[k] * g[k] / (2.0 * cond);
-                    let epc = -g[k] / cond;
-                    let Some(im) = &imp[pl.group] else { continue };
-                    let sepc = match pl.mat {
-                        Matrix::A => epc * im.full[pl.j][pl.j].sqrt() / im.full[pl.i][pl.i].sqrt(),
-                        _ => epc / (im.s[pl.i][pl.i] * im.s[pl.j][pl.j]).sqrt(),
-                    };
-                    let name = if multi { format!("[{}] {name}", glabel(pl.group)) } else { name.clone() };
-                    mis.push((name, mi, epc, sepc));
-                }
+            for ((name, pl), v) in cands.iter().zip(values) {
+                let (Some((mi, epc)), Some(im)) = (v, &imp[pl.group]) else { continue };
+                let sepc = match pl.mat {
+                    Matrix::A => epc * im.full[pl.j][pl.j].sqrt() / im.full[pl.i][pl.i].sqrt(),
+                    _ => epc / (im.s[pl.i][pl.i] * im.s[pl.j][pl.j]).sqrt(),
+                };
+                let name = if multi { format!("[{}] {name}", glabel(pl.group)) } else { name.clone() };
+                mis.push((name, mi, epc, sepc));
             }
             mis.sort_by(|a, c| c.1.total_cmp(&a.1));
             for (k, (name, mi, epc, sepc)) in mis.iter().enumerate() {

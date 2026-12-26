@@ -1,21 +1,27 @@
-//! Ordinal indicators (checklist C1j): lavaan's WLSMV. Each ordinal variable is taken to cut a standard normal
-//! latent response at thresholds.
+//! Ordinal variables (checklist C1j): lavaan's WLSMV, for ordinal and continuous outcomes together, observed predictors,
+//! and several groups. Each ordinal variable is taken to cut a normal latent response at thresholds.
 //!
-//! 1. Sample statistics, in two steps as lavaan: each variable's thresholds from its marginal proportions, then each
-//!    pair's polychoric correlation by maximum likelihood with the thresholds held fixed.
-//! 2. Their asymptotic covariance Γ (Muthén, 1984): the sandwich A⁻¹ B A⁻ᵀ of the casewise scores of the univariate
-//!    (threshold) and bivariate (correlation) likelihoods, which accounts for the two steps.
-//! 3. Estimation by diagonally weighted least squares: F = (s − σ(θ))ᵀ W (s − σ(θ)) with W = diag(Γ)⁻¹, in the delta
-//!    parameterization (latent responses have variance 1, so residual variances are 1 minus the common variance).
-//! 4. Robust standard errors A⁻¹ Δ'WΓWΔ A⁻¹ · N²/(N − 1)³, with A the observed information (half the Hessian of F), and
-//!    the mean- and variance-adjusted ("scaled and shifted") χ²: T = (N − 1)·F, then a·T + b with
-//!    a = √(df / tr((UΓ)²)), b = df − a·tr(UΓ), U = W − WΔ(Δ'WΔ)⁻¹Δ'W. Both follow lavaan 0.7's defaults.
+//! 1. Sample statistics of each group, in two steps (Muthén, 1984): each outcome's own regression on the observed
+//!    predictors (ordered probit for an ordinal one: thresholds and slopes; linear for a continuous one: intercept, slopes
+//!    and residual variance), then each pair's residual correlation (polychoric, polyserial or Pearson) by maximum
+//!    likelihood with the first step held fixed.
+//! 2. Their asymptotic covariance Γ: the sandwich A⁻¹ B A⁻ᵀ of the casewise scores of the univariate and bivariate
+//!    likelihoods, which accounts for the two steps.
+//! 3. Estimation by diagonally weighted least squares: F = Σ_g (n_g − 1)/N (s_g − σ_g(θ))ᵀ W_g (s_g − σ_g(θ)) with
+//!    W = diag(Γ)⁻¹.
+//! 4. Robust standard errors (the sandwich of W and Γ) and the mean- and variance-adjusted ("scaled and shifted") χ²:
+//!    a·T + b with a = √(df / tr((UΓ)²)), b = df − a·tr(UΓ) (Asparouhov & Muthén, 2010). Both follow lavaan 0.7.
+//!
+//! A latent response has no scale of its own. In the delta parameterization its variance given the observed predictors is
+//! 1 in the first group (and 1/Δ² where a scale factor Δ is estimated); in the theta parameterization its residual
+//! variance is. What can be freed in later groups once thresholds are held equal follows Wu and Estabrook (2016).
 
 use prismqda_stats::dist::{norm_cdf, norm_quantile};
 
 use super::estimate::Fit;
-use super::model::{Implied, Matrix, Model, Place};
-use crate::analysis::linalg::{invert, Mat};
+use super::model::{Implied, Matrix, Model, Param, Place};
+use crate::analysis::linalg::{invert, mul, transpose, Mat};
+use crate::error::{Error, Result};
 
 const TWO_PI: f64 = std::f64::consts::TAU;
 
@@ -150,39 +156,306 @@ fn npdf(x: f64) -> f64 {
     }
 }
 
+/// x·φ(x), 0 at the ends.
+fn xpdf(x: f64) -> f64 {
+    if x.is_finite() {
+        x * npdf(x)
+    } else {
+        0.0
+    }
+}
+
+fn cdf(x: f64) -> f64 {
+    if x == f64::INFINITY {
+        1.0
+    } else if x == f64::NEG_INFINITY {
+        0.0
+    } else {
+        norm_cdf(x)
+    }
+}
+
 /// Thresholds with ±∞ at the ends: −∞, τ₁, …, τ_{K−1}, ∞.
 fn bounds(tau: &[f64]) -> Vec<f64> {
     std::iter::once(f64::NEG_INFINITY).chain(tau.iter().copied()).chain(std::iter::once(f64::INFINITY)).collect()
 }
 
-/// The probability of cell (a, b) and its derivative in ρ.
-fn cell(ta: &[f64], tb: &[f64], a: usize, b: usize, r: f64) -> (f64, f64) {
-    let p = bvn_cdf(ta[a + 1], tb[b + 1], r) - bvn_cdf(ta[a], tb[b + 1], r) - bvn_cdf(ta[a + 1], tb[b], r) + bvn_cdf(ta[a], tb[b], r);
-    let d = bvn_pdf(ta[a + 1], tb[b + 1], r) - bvn_pdf(ta[a], tb[b + 1], r) - bvn_pdf(ta[a + 1], tb[b], r) + bvn_pdf(ta[a], tb[b], r);
-    (p.max(1e-300), d)
+/// One sample statistic of a group; the variables are observed-variable indices.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stat {
+    Threshold(usize, usize),
+    Mean(usize),
+    Slope(usize, usize),
+    Var(usize),
+    /// The residual correlation (or covariance, for continuous variables) of a pair.
+    Cov(usize, usize),
 }
 
-/// The polychoric correlation of a contingency table, thresholds fixed: maximum likelihood by Newton's method on the
-/// score with a bisection safeguard.
-fn polychoric(table: &[Vec<f64>], ti: &[f64], tj: &[f64]) -> f64 {
-    let (bi, bj) = (bounds(ti), bounds(tj));
-    let score = |r: f64| -> f64 {
-        let mut s = 0.0;
-        for (a, row) in table.iter().enumerate() {
-            for (b, &n) in row.iter().enumerate() {
-                if n > 0.0 {
-                    let (p, d) = cell(&bi, &bj, a, b, r);
-                    s += n * d / p;
-                }
+/// The statistics a model describes, in a fixed order: those of each outcome in turn, then the pairs.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    /// The outcomes: every observed variable but the fixed predictors.
+    pub y: Vec<usize>,
+    pub x: Vec<usize>,
+    /// The number of thresholds of each outcome (0: continuous).
+    pub nt: Vec<usize>,
+    pub stats: Vec<Stat>,
+    /// Where each outcome's statistics begin, and where the pairs do.
+    at: Vec<usize>,
+    pairs: usize,
+}
+
+impl Layout {
+    /// `cats`: the number of categories of each observed variable (0: continuous).
+    pub fn new(p: usize, x: &[usize], cats: &[usize]) -> Layout {
+        let y: Vec<usize> = (0..p).filter(|i| !x.contains(i)).collect();
+        let nt: Vec<usize> = y.iter().map(|&i| cats[i].saturating_sub(1)).collect();
+        let (mut stats, mut at) = (Vec::new(), Vec::new());
+        for (&i, &k) in y.iter().zip(&nt) {
+            at.push(stats.len());
+            if k > 0 {
+                stats.extend((0..k).map(|t| Stat::Threshold(i, t)));
+            } else {
+                stats.push(Stat::Mean(i));
+            }
+            stats.extend(x.iter().map(|&j| Stat::Slope(i, j)));
+            if k == 0 {
+                stats.push(Stat::Var(i));
             }
         }
-        s
+        let pairs = stats.len();
+        for (b, &j) in y.iter().enumerate() {
+            stats.extend(y[b + 1..].iter().map(|&i| Stat::Cov(i, j)));
+        }
+        Layout { y, x: x.to_vec(), nt, stats, at, pairs }
+    }
+
+    pub fn of(model: &Model) -> Layout {
+        let cats: Vec<usize> = (0..model.p())
+            .map(|i| if model.ordinal.contains(&i) { 1 + model.params.iter().filter(|q| q.group == 0 && q.mat == Matrix::T && q.i == i).count() } else { 0 })
+            .collect();
+        Layout::new(model.p(), &model.xvars, &cats)
+    }
+
+    /// Names that don't depend on the order of the variables, for lining up two models of the same data.
+    pub fn names(&self, model: &Model) -> Vec<String> {
+        let v = |i: usize| model.obs[i].as_str();
+        self.stats
+            .iter()
+            .map(|s| match *s {
+                Stat::Threshold(i, t) => format!("{} | {t}", v(i)),
+                Stat::Mean(i) => format!("{} ~1", v(i)),
+                Stat::Slope(i, j) => format!("{} ~ {}", v(i), v(j)),
+                Stat::Var(i) => format!("{} ~~", v(i)),
+                Stat::Cov(i, j) => format!("{} ~~ {}", v(i).min(v(j)), v(i).max(v(j))),
+            })
+            .collect()
+    }
+}
+
+/// The sample statistics of one group.
+#[derive(Debug, Clone)]
+pub struct Sample {
+    pub n: f64,
+    pub layout: Layout,
+    pub s: Vec<f64>,
+    pub gamma: Mat,
+    /// The covariances and means of all the observed variables that the statistics amount to, on the scale where an
+    /// ordinal variable's latent response has variance 1 given the predictors.
+    pub cov: Mat,
+    pub mean: Vec<f64>,
+}
+
+/// An outcome after its own regression: what each case contributes to the pairs.
+struct Fitted {
+    /// Thresholds, or the intercept.
+    tau: Vec<f64>,
+    beta: Vec<f64>,
+    var: f64,
+    /// Ordinal: the case's interval less its prediction. Continuous: (z, z).
+    ends: Vec<(f64, f64)>,
+    /// The case's category.
+    cat: Vec<usize>,
+    /// Casewise scores for this outcome's own statistics (statistic by case).
+    score: Vec<Vec<f64>>,
+    /// Their information: from the scores for an ordinal variable, the normal one for a continuous variable.
+    info: Mat,
+}
+
+/// Ordered probit regression by Newton's method (the thresholds alone have a closed form).
+fn probit(cat: &[usize], k: usize, x: &[Vec<f64>]) -> Option<Fitted> {
+    let n = cat.len();
+    let nx = x.len();
+    let mut count = vec![0.0; k];
+    cat.iter().for_each(|&c| count[c] += 1.0);
+    let mut cum = 0.0;
+    let mut tau: Vec<f64> = count[..k - 1]
+        .iter()
+        .map(|v| {
+            cum += v;
+            norm_quantile(cum / n as f64)
+        })
+        .collect();
+    let mut beta = vec![0.0; nx];
+    let ends = |tau: &[f64], beta: &[f64]| -> Vec<(f64, f64)> {
+        let b = bounds(tau);
+        (0..n)
+            .map(|c| {
+                let eta: f64 = beta.iter().zip(x).map(|(b, v)| b * v[c]).sum();
+                (b[cat[c]] - eta, b[cat[c] + 1] - eta)
+            })
+            .collect()
     };
+    let m = k - 1 + nx;
+    if nx > 0 {
+        let logl = |tau: &[f64], beta: &[f64]| -> f64 { ends(tau, beta).iter().map(|&(l, u)| (cdf(u) - cdf(l)).max(1e-300).ln()).sum() };
+        let mut now = logl(&tau, &beta);
+        for _ in 0..100 {
+            let mut g = vec![0.0; m];
+            let mut h = vec![vec![0.0; m]; m];
+            for (c, &(l, u)) in ends(&tau, &beta).iter().enumerate() {
+                let p = (cdf(u) - cdf(l)).max(1e-300);
+                let (fu, fl) = (npdf(u) / p, npdf(l) / p);
+                // Second derivatives of log P in the upper and lower ends.
+                let (uu, ll, ul) = (-xpdf(u) / p - fu * fu, xpdf(l) / p - fl * fl, fu * fl);
+                let mut du = vec![0.0; m];
+                let mut dl = vec![0.0; m];
+                if cat[c] + 1 < k {
+                    du[cat[c]] = 1.0;
+                }
+                if cat[c] > 0 {
+                    dl[cat[c] - 1] = 1.0;
+                }
+                for j in 0..nx {
+                    du[k - 1 + j] = -x[j][c];
+                    dl[k - 1 + j] = -x[j][c];
+                }
+                for a in 0..m {
+                    g[a] += fu * du[a] - fl * dl[a];
+                    if du[a] == 0.0 && dl[a] == 0.0 {
+                        continue;
+                    }
+                    for b in 0..m {
+                        h[a][b] -= uu * du[a] * du[b] + ll * dl[a] * dl[b] + ul * (du[a] * dl[b] + dl[a] * du[b]);
+                    }
+                }
+            }
+            let hi = invert(&h)?;
+            let step: Vec<f64> = hi.iter().map(|r| r.iter().zip(&g).map(|(a, b)| a * b).sum()).collect();
+            let mut f = 1.0;
+            loop {
+                let t: Vec<f64> = tau.iter().zip(&step).map(|(t, s)| t + f * s).collect();
+                let b: Vec<f64> = beta.iter().zip(&step[k - 1..]).map(|(t, s)| t + f * s).collect();
+                let l = if t.windows(2).all(|w| w[0] < w[1]) { logl(&t, &b) } else { f64::NEG_INFINITY };
+                if l >= now - 1e-9 * now.abs() || f < 1e-8 {
+                    (tau, beta, now) = (t, b, l);
+                    break;
+                }
+                f /= 2.0;
+            }
+            if step.iter().all(|s| s.abs() < 1e-11) {
+                break;
+            }
+        }
+        if !now.is_finite() {
+            return None;
+        }
+    }
+    let ends = ends(&tau, &beta);
+    let mut score = vec![vec![0.0; n]; m];
+    for (c, &(l, u)) in ends.iter().enumerate() {
+        let p = (cdf(u) - cdf(l)).max(1e-300);
+        let (fu, fl) = (npdf(u) / p, npdf(l) / p);
+        if cat[c] + 1 < k {
+            score[cat[c]][c] = fu;
+        }
+        if cat[c] > 0 {
+            score[cat[c] - 1][c] = -fl;
+        }
+        for j in 0..nx {
+            score[k - 1 + j][c] = -(fu - fl) * x[j][c];
+        }
+    }
+    let info = score.iter().map(|a| score.iter().map(|b| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>() / n as f64).collect()).collect();
+    Some(Fitted { tau, beta, var: 1.0, ends, cat: cat.to_vec(), score, info })
+}
+
+/// Linear regression, with the variance's divisor N.
+fn linear(y: &[f64], x: &[Vec<f64>]) -> Option<Fitted> {
+    let n = y.len();
+    let ones = vec![1.0; n];
+    let cols: Vec<&[f64]> = std::iter::once(ones.as_slice()).chain(x.iter().map(Vec::as_slice)).collect();
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let xx: Mat = cols.iter().map(|a| cols.iter().map(|b| dot(a, b)).collect()).collect();
+    let xy: Vec<f64> = cols.iter().map(|a| dot(a, y)).collect();
+    let b: Vec<f64> = invert(&xx)?.iter().map(|r| dot(r, &xy)).collect();
+    let e: Vec<f64> = (0..n).map(|c| y[c] - cols.iter().zip(&b).map(|(v, b)| v[c] * b).sum::<f64>()).collect();
+    let var = dot(&e, &e) / n as f64;
+    if var <= 0.0 {
+        return None;
+    }
+    let mut score: Vec<Vec<f64>> = cols.iter().map(|v| (0..n).map(|c| e[c] * v[c] / var).collect()).collect();
+    score.push(e.iter().map(|e| (e * e / var - 1.0) / (2.0 * var)).collect());
+    let m = cols.len();
+    let mut info = vec![vec![0.0; m + 1]; m + 1];
+    for a in 0..m {
+        for b in 0..m {
+            info[a][b] = xx[a][b] / (n as f64 * var);
+        }
+    }
+    info[m][m] = 1.0 / (2.0 * var * var);
+    let sd = var.sqrt();
+    Some(Fitted { tau: vec![b[0]], beta: b[1..].to_vec(), var, ends: e.iter().map(|e| (e / sd, e / sd)).collect(), cat: Vec::new(), score, info })
+}
+
+/// The derivatives of one case's bivariate log-likelihood: in the correlation, and in each variable's lower and upper end
+/// (for a continuous variable, in its z score, given as the first of the two).
+#[derive(Clone, Copy, Default)]
+struct Pair {
+    rho: f64,
+    a: (f64, f64),
+    b: (f64, f64),
+}
+
+/// Both ordinal. `full` asks for the derivatives in the ends too.
+fn both(a: (f64, f64), b: (f64, f64), r: f64, full: bool) -> Pair {
+    let p = (bvn_cdf(a.1, b.1, r) - bvn_cdf(a.0, b.1, r) - bvn_cdf(a.1, b.0, r) + bvn_cdf(a.0, b.0, r)).max(1e-300);
+    let d = bvn_pdf(a.1, b.1, r) - bvn_pdf(a.0, b.1, r) - bvn_pdf(a.1, b.0, r) + bvn_pdf(a.0, b.0, r);
+    let mut out = Pair { rho: d / p, ..Pair::default() };
+    if full {
+        let sd = (1.0 - r * r).sqrt();
+        let across = |v: f64, w: (f64, f64)| if v.is_finite() { npdf(v) * (cdf((w.1 - r * v) / sd) - cdf((w.0 - r * v) / sd)) / p } else { 0.0 };
+        out.a = (-across(a.0, b), across(a.1, b));
+        out.b = (-across(b.0, a), across(b.1, a));
+    }
+    out
+}
+
+/// `a` ordinal and `z` the continuous variable's standard score.
+fn mixed(a: (f64, f64), z: f64, r: f64) -> Pair {
+    let q = 1.0 - r * r;
+    let sd = q.sqrt();
+    let t = |v: f64| if v.is_finite() { (v - r * z) / sd } else { v };
+    let (l, u) = (t(a.0), t(a.1));
+    let p = (cdf(u) - cdf(l)).max(1e-300);
+    let (fl, fu) = (npdf(l) / p, npdf(u) / p);
+    let turn = |v: f64, f: f64| if v.is_finite() { f * (v * r - z) / (q * sd) } else { 0.0 };
+    Pair { rho: turn(a.1, fu) - turn(a.0, fl), a: (-fl / sd, fu / sd), b: (-z - r / sd * (fu - fl), 0.0) }
+}
+
+/// Both continuous.
+fn normal(x: f64, y: f64, r: f64) -> Pair {
+    let q = 1.0 - r * r;
+    Pair { rho: (r * q + (1.0 + r * r) * x * y - r * (x * x + y * y)) / (q * q), a: (-(x - r * y) / q, 0.0), b: (-(y - r * x) / q, 0.0) }
+}
+
+/// The root of a score that falls through zero, by Newton's method with a bisection safeguard.
+fn solve(score: &dyn Fn(f64) -> f64) -> f64 {
     let (mut lo, mut hi) = (-0.9999, 0.9999);
-    if score(lo) <= 0.0 {
+    if score(lo) < 0.0 {
         return lo;
     }
-    if score(hi) >= 0.0 {
+    if score(hi) > 0.0 {
         return hi;
     }
     let mut r = 0.0;
@@ -199,7 +472,7 @@ fn polychoric(table: &[Vec<f64>], ti: &[f64], tj: &[f64]) -> f64 {
         if !(next > lo && next < hi) {
             next = 0.5 * (lo + hi);
         }
-        if (next - r).abs() < 1e-14 {
+        if (next - r).abs() < 1e-13 {
             return next;
         }
         r = next;
@@ -207,234 +480,363 @@ fn polychoric(table: &[Vec<f64>], ti: &[f64], tj: &[f64]) -> f64 {
     r
 }
 
-/// The sample statistics of WLSMV: thresholds, polychoric correlations, and Γ.
-#[derive(Debug, Clone)]
-pub struct Sample {
-    pub n: f64,
-    /// Thresholds of each variable.
-    pub tau: Vec<Vec<f64>>,
-    /// The polychoric correlation matrix.
-    pub r: Mat,
-    /// s = (thresholds of each variable in turn, then correlations column by column below the diagonal).
-    pub s: Vec<f64>,
-    pub gamma: Mat,
-    /// For each correlation in s, its pair (i > j).
-    pub pairs: Vec<(usize, usize)>,
-}
-
-/// `cats[i][c]`: case c's category (0-based) on variable i; `k[i]`: the number of categories.
-pub fn sample(cats: &[Vec<usize>], k: &[usize]) -> Option<Sample> {
-    let p = cats.len();
-    let n = cats.first().map_or(0, Vec::len);
+/// The statistics of one group. `data[i]` holds observed variable i's values: 0-based categories for the ordinal ones,
+/// which have `cats[i]` of them (0 for the others).
+pub fn sample(data: &[Vec<f64>], x: &[usize], cats: &[usize]) -> Option<Sample> {
+    let layout = Layout::new(data.len(), x, cats);
+    let n = data.first().map_or(0, Vec::len);
     let nf = n as f64;
-    let counts: Vec<Vec<f64>> = (0..p)
-        .map(|i| {
-            let mut c = vec![0.0; k[i]];
-            for &v in &cats[i] {
-                c[v] += 1.0;
-            }
-            c
-        })
-        .collect();
-    let tau: Vec<Vec<f64>> = counts
-        .iter()
-        .map(|c| {
-            let mut cum = 0.0;
-            c[..c.len() - 1].iter().map(|v| {
-                cum += v;
-                norm_quantile(cum / nf)
-            }).collect()
-        })
-        .collect();
-    let mut pairs = Vec::new();
-    for j in 0..p {
-        for i in j + 1..p {
-            pairs.push((i, j));
+    let xs: Vec<Vec<f64>> = x.iter().map(|&j| data[j].clone()).collect();
+    let mut fits: Vec<Fitted> = Vec::new();
+    for &i in &layout.y {
+        fits.push(if cats[i] > 0 { probit(&data[i].iter().map(|v| *v as usize).collect::<Vec<_>>(), cats[i], &xs)? } else { linear(&data[i], &xs)? });
+    }
+    let m = layout.stats.len();
+    let first = layout.pairs;
+    let mut s: Vec<f64> = Vec::with_capacity(m);
+    for (f, &k) in fits.iter().zip(&layout.nt) {
+        s.extend(&f.tau);
+        s.extend(&f.beta);
+        if k == 0 {
+            s.push(f.var);
         }
     }
-    let tables: Vec<Vec<Vec<f64>>> = pairs
-        .iter()
-        .map(|&(i, j)| {
-            let mut t = vec![vec![0.0; k[i]]; k[j]];
-            for c in 0..n {
-                t[cats[j][c]][cats[i][c]] += 1.0;
-            }
-            t
-        })
-        .collect();
-    let mut r = vec![vec![0.0; p]; p];
-    for (i, row) in r.iter_mut().enumerate() {
-        row[i] = 1.0;
-    }
-    let mut rho = Vec::new();
-    for (t, &(i, j)) in tables.iter().zip(&pairs) {
-        let v = polychoric(t, &tau[j], &tau[i]);
-        r[i][j] = v;
-        r[j][i] = v;
-        rho.push(v);
-    }
-    let offs: Vec<usize> = tau.iter().scan(0, |acc, t| {
-        let o = *acc;
-        *acc += t.len();
-        Some(o)
-    }).collect();
-    let nt: usize = tau.iter().map(Vec::len).sum();
-    let m = nt + pairs.len();
-    let mut s: Vec<f64> = tau.iter().flatten().copied().collect();
-    s.extend(&rho);
-
-    // B: cross-products of the casewise scores.
-    let tv: Vec<Vec<f64>> = (0..p).map(|i| bounds(&tau[i])).collect();
-    let uni: Vec<Vec<Vec<(usize, f64)>>> = (0..p)
-        .map(|i| {
-            (0..k[i])
-                .map(|c| {
-                    let pr = norm_cdf(tv[i][c + 1]) - norm_cdf(tv[i][c]);
-                    let mut v = Vec::new();
-                    if c + 1 < k[i] {
-                        v.push((offs[i] + c, npdf(tv[i][c + 1]) / pr));
+    // The casewise scores, statistic by case, and the lower left block of the bread, A₂₁.
+    let mut score: Vec<Vec<f64>> = fits.iter().flat_map(|f| f.score.iter().cloned()).collect();
+    let mut a21: Mat = Vec::new();
+    let mut a22 = Vec::new();
+    let p = data.len();
+    let mut resid = vec![vec![0.0; p]; p];
+    for (b, &j) in layout.y.iter().enumerate() {
+        resid[j][j] = fits[b].var;
+        for a in b + 1..layout.y.len() {
+            let i = layout.y[a];
+            let (fa, fb) = (&fits[a], &fits[b]);
+            let (oa, ob) = (cats[i] > 0, cats[j] > 0);
+            // Without predictors, cases with the same two answers contribute the same.
+            let cells = oa && ob && x.is_empty();
+            let mut kinds: Vec<usize> = (0..n).collect();
+            let mut weight = vec![1.0; n];
+            let mut of = kinds.clone();
+            if cells {
+                let mut seen = vec![usize::MAX; cats[i] * cats[j]];
+                (kinds, weight) = (Vec::new(), Vec::new());
+                for c in 0..n {
+                    let at = fa.cat[c] * cats[j] + fb.cat[c];
+                    if seen[at] == usize::MAX {
+                        seen[at] = kinds.len();
+                        kinds.push(c);
+                        weight.push(0.0);
                     }
-                    if c > 0 {
-                        v.push((offs[i] + c - 1, -npdf(tv[i][c]) / pr));
+                    weight[seen[at]] += 1.0;
+                    of[c] = seen[at];
+                }
+            }
+            let one = |c: usize, r: f64, full: bool| match (oa, ob) {
+                (true, true) => both(fa.ends[c], fb.ends[c], r, full),
+                (true, false) => mixed(fa.ends[c], fb.ends[c].0, r),
+                (false, true) => {
+                    let q = mixed(fb.ends[c], fa.ends[c].0, r);
+                    Pair { rho: q.rho, a: q.b, b: q.a }
+                }
+                (false, false) => normal(fa.ends[c].0, fb.ends[c].0, r),
+            };
+            let r = if !oa && !ob {
+                (0..n).map(|c| fa.ends[c].0 * fb.ends[c].0).sum::<f64>() / nf
+            } else {
+                solve(&|r| kinds.iter().zip(&weight).map(|(&c, w)| w * one(c, r, false).rho).sum())
+            };
+            let each: Vec<Pair> = kinds.iter().map(|&c| one(c, r, true)).collect();
+            let sc: Vec<f64> = of.iter().map(|&k| each[k].rho).collect();
+            // For one ordinal and one continuous variable the bread is the observed information rather than the outer
+            // product of the scores: how the correlation's score moves with each end, the z score and the correlation.
+            let bends = |a: (f64, f64), z: f64| -> Pair {
+                let h = 1e-5;
+                let d = |up: f64, dn: f64| -(up - dn) / (2.0 * h);
+                Pair {
+                    rho: d(mixed(a, z, r + h).rho, mixed(a, z, r - h).rho),
+                    a: (d(mixed((a.0 + h, a.1), z, r).rho, mixed((a.0 - h, a.1), z, r).rho), d(mixed((a.0, a.1 + h), z, r).rho, mixed((a.0, a.1 - h), z, r).rho)),
+                    b: (d(mixed(a, z + h, r).rho, mixed(a, z - h, r).rho), 0.0),
+                }
+            };
+            let mut row = vec![0.0; first];
+            let mut own = 0.0;
+            for (v, f, ord) in [(a, fa, oa), (b, fb, ob)] {
+                let at = layout.at[v];
+                let nt = layout.nt[v];
+                for c in 0..n {
+                    let e = if oa == ob {
+                        let e = &each[of[c]];
+                        let by = |v: f64| sc[c] * v;
+                        Pair { rho: sc[c] * sc[c], a: (by(e.a.0), by(e.a.1)), b: (by(e.b.0), by(e.b.1)) }
+                    } else if oa {
+                        bends(fa.ends[c], fb.ends[c].0)
+                    } else {
+                        let e = bends(fb.ends[c], fa.ends[c].0);
+                        Pair { rho: e.rho, a: e.b, b: e.a }
+                    };
+                    let (l, u) = if v == a { e.a } else { e.b };
+                    if v == a {
+                        own += e.rho / nf;
                     }
-                    v
-                })
-                .collect()
-        })
-        .collect();
-    let biv: Vec<Vec<Vec<f64>>> = pairs
-        .iter()
-        .enumerate()
-        .map(|(q, &(i, j))| (0..k[j]).map(|a| (0..k[i]).map(|b| { let (pc, d) = cell(&tv[j], &tv[i], a, b, rho[q]); d / pc }).collect()).collect())
-        .collect();
-    let mut b = vec![vec![0.0; m]; m];
-    let mut g = vec![0.0; m];
-    for c in 0..n {
-        g.iter_mut().for_each(|v| *v = 0.0);
-        for i in 0..p {
-            for &(idx, v) in &uni[i][cats[i][c]] {
-                g[idx] = v;
-            }
-        }
-        for (q, &(i, j)) in pairs.iter().enumerate() {
-            g[nt + q] = biv[q][cats[j][c]][cats[i][c]];
-        }
-        for x in 0..m {
-            if g[x] == 0.0 {
-                continue;
-            }
-            for y in 0..m {
-                b[x][y] += g[x] * g[y] / nf;
-            }
-        }
-    }
-    // The "bread", as lavaan's muthen1984 builds it from outer products of scores (the same as the Hessians in
-    // expectation): A₁₁ block-diagonal from each variable's threshold scores, A₂₂ diagonal from the correlation scores,
-    // and A₂₁ from the correlation scores times the bivariate likelihood's threshold scores.
-    let mut a = vec![vec![0.0; m]; m];
-    for i in 0..p {
-        for (c, &cnt) in counts[i].iter().enumerate() {
-            for &(x, vx) in &uni[i][c] {
-                for &(y, vy) in &uni[i][c] {
-                    a[x][y] += cnt * vx * vy / nf;
+                    // The change with the prediction, whether it moves both ends or the z score.
+                    let slope = if ord {
+                        if f.cat[c] < nt {
+                            row[at + f.cat[c]] += u;
+                        }
+                        if f.cat[c] > 0 {
+                            row[at + f.cat[c] - 1] += l;
+                        }
+                        -(l + u)
+                    } else {
+                        let z = f.ends[c].0;
+                        row[at] -= l / f.var.sqrt();
+                        row[at + 1 + x.len()] -= z * l / (2.0 * f.var);
+                        -l / f.var.sqrt()
+                    };
+                    let k = nt.max(1);
+                    for (h, x) in xs.iter().enumerate() {
+                        row[at + k + h] += slope * x[c];
+                    }
                 }
             }
+            row.iter_mut().for_each(|v| *v /= nf);
+            if !oa && !ob {
+                // Two continuous variables: the normal information, which gives the usual distribution-free Γ.
+                row.iter_mut().for_each(|v| *v = 0.0);
+                for (v, f) in [(a, fa), (b, fb)] {
+                    row[layout.at[v] + 1 + x.len()] = -r / (2.0 * f.var * (1.0 - r * r));
+                }
+                own = (1.0 + r * r) / (1.0 - r * r).powi(2);
+            }
+            a21.push(row);
+            a22.push(own);
+            score.push(sc);
+            let cov = r * (fa.var * fb.var).sqrt();
+            resid[i][j] = cov;
+            resid[j][i] = cov;
+            s.push(cov);
         }
     }
-    let ucdf = |x: f64| if x == f64::INFINITY { 1.0 } else if x == f64::NEG_INFINITY { 0.0 } else { norm_cdf(x) };
-    for (q, (t, &(i, j))) in tables.iter().zip(&pairs).enumerate() {
-        let (ta, tb, rr) = (&tv[j], &tv[i], rho[q]);
-        let sd = (1.0 - rr * rr).sqrt();
-        for (ca, row) in t.iter().enumerate() {
-            for (cb, &cnt) in row.iter().enumerate() {
-                if cnt == 0.0 {
-                    continue;
-                }
-                let (pc, d) = cell(ta, tb, ca, cb, rr);
-                let sc = d / pc;
-                a[nt + q][nt + q] += cnt * sc * sc / nf;
-                // ∂π/∂(row variable j's thresholds) and ∂π/∂(column variable i's thresholds), over π.
-                let across = |x: f64, lo: f64, hi: f64| npdf(x) * (ucdf((hi - rr * x) / sd) - ucdf((lo - rr * x) / sd));
-                if ca + 1 < k[j] {
-                    a[nt + q][offs[j] + ca] += cnt * sc * across(ta[ca + 1], tb[cb], tb[cb + 1]) / pc / nf;
-                }
-                if ca > 0 {
-                    a[nt + q][offs[j] + ca - 1] -= cnt * sc * across(ta[ca], tb[cb], tb[cb + 1]) / pc / nf;
-                }
-                if cb + 1 < k[i] {
-                    a[nt + q][offs[i] + cb] += cnt * sc * across(tb[cb + 1], ta[ca], ta[ca + 1]) / pc / nf;
-                }
-                if cb > 0 {
-                    a[nt + q][offs[i] + cb - 1] -= cnt * sc * across(tb[cb], ta[ca], ta[ca + 1]) / pc / nf;
-                }
-            }
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>() / nf;
+    let mut inner = vec![vec![0.0; m]; m];
+    for a in 0..m {
+        for b in 0..=a {
+            let v = dot(&score[a], &score[b]);
+            inner[a][b] = v;
+            inner[b][a] = v;
         }
     }
-    // B⁻¹ = [[A₁₁⁻¹, 0], [−A₂₂⁻¹ A₂₁ A₁₁⁻¹, A₂₂⁻¹]].
-    let a11: Mat = (0..nt).map(|r| a[r][..nt].to_vec()).collect();
-    let a11i = invert(&a11)?;
+    // The inverse of the bread [[A₁₁, 0], [A₂₁, A₂₂]], with A₁₁ block diagonal and A₂₂ diagonal.
     let mut binv = vec![vec![0.0; m]; m];
-    for r in 0..nt {
-        binv[r][..nt].copy_from_slice(&a11i[r]);
+    for (v, &at) in layout.at.iter().enumerate() {
+        let end = layout.at.get(v + 1).copied().unwrap_or(first);
+        let own = invert(&fits[v].info)?;
+        for (a, r) in own.iter().enumerate() {
+            binv[at + a][at..end].copy_from_slice(r);
+        }
     }
-    for q in 0..pairs.len() {
-        let r = nt + q;
-        let d = a[r][r];
+    for (q, row) in a21.iter().enumerate() {
+        let r = first + q;
+        let d = a22[q];
         if d <= 0.0 {
             return None;
         }
-        binv[r][r] = 1.0 / d;
-        for c in 0..nt {
-            binv[r][c] = -(0..nt).map(|l| a[r][l] * a11i[l][c]).sum::<f64>() / d;
+        for c in 0..first {
+            binv[r][c] = -(0..first).filter(|&l| row[l] != 0.0).map(|l| row[l] * binv[l][c]).sum::<f64>() / d;
         }
+        binv[r][r] = 1.0 / d;
     }
-    let bb: Mat = binv.iter().map(|row| (0..m).map(|c| row.iter().zip(&b).map(|(x, br)| x * br[c]).sum()).collect()).collect();
-    let gamma: Mat = bb.iter().map(|row| (0..m).map(|c| row.iter().zip(&binv[c]).map(|(x, y)| x * y).sum()).collect()).collect();
-    Some(Sample { n: nf, tau, r, s, gamma, pairs })
-}
-
-/// σ(θ) and Δ = ∂σ/∂θ in the order of s.
-fn implied(model: &Model, smp: &Sample, places: &[Vec<Place>], th: &[f64]) -> Option<(Vec<f64>, Mat)> {
-    let p = model.p();
-    let im: Implied = model.implied_full(0, th)?;
-    let nt: usize = smp.tau.iter().map(Vec::len).sum();
-    let offs: Vec<usize> = smp.tau.iter().scan(0, |acc, t| {
-        let o = *acc;
-        *acc += t.len();
-        Some(o)
-    }).collect();
-    let mut sigma = vec![0.0; smp.s.len()];
-    for q in model.params.iter().filter(|q| q.mat == Matrix::T) {
-        sigma[offs[q.i] + q.j] = q.free.map_or(q.value, |k| th[k]);
-    }
-    for (q, &(i, j)) in smp.pairs.iter().enumerate() {
-        sigma[nt + q] = im.full[i][j];
-    }
-    let mut delta = vec![vec![0.0; places.len()]; smp.s.len()];
-    for (k, set) in places.iter().enumerate() {
-        let (mut dc, mut dm) = (vec![vec![0.0; p]; p], vec![0.0; p]);
-        for pl in set {
-            if pl.mat == Matrix::T {
-                delta[offs[pl.i] + pl.j][k] += 1.0;
-            } else {
-                im.derivative(pl, p, &mut dc, &mut dm);
+    // From correlations to covariances where a variable is continuous.
+    for (q, st) in layout.stats[first..].iter().enumerate() {
+        let Stat::Cov(i, j) = *st else { continue };
+        let (vi, vj) = (resid[i][i], resid[j][j]);
+        let r = first + q;
+        binv[r].iter_mut().for_each(|v| *v *= (vi * vj).sqrt());
+        for (k, v) in [(i, vi), (j, vj)] {
+            if cats[k] == 0 {
+                let at = layout.stats.iter().position(|s| *s == Stat::Var(k)).expect("a continuous outcome has a variance");
+                let add: Vec<f64> = binv[at].iter().map(|b| b * s[r] / (2.0 * v)).collect();
+                binv[r].iter_mut().zip(add).for_each(|(b, a)| *b += a);
             }
         }
-        for (q, &(i, j)) in smp.pairs.iter().enumerate() {
-            delta[nt + q][k] = dc[i][j];
+    }
+    let gamma = mul(&mul(&binv, &inner), &transpose(&binv));
+    // What the regressions and residuals amount to for all the variables together.
+    let mean_of = |v: &[f64]| v.iter().sum::<f64>() / nf;
+    let mut mean: Vec<f64> = (0..p).map(|i| if x.contains(&i) { mean_of(&data[i]) } else { 0.0 }).collect();
+    let mut cov = resid;
+    for &a in x {
+        for &b in x {
+            cov[a][b] = data[a].iter().zip(&data[b]).map(|(u, v)| (u - mean[a]) * (v - mean[b])).sum::<f64>() / (nf - 1.0);
+        }
+    }
+    let part = |f: &Fitted, b: usize, cov: &Mat| -> f64 { f.beta.iter().zip(x).map(|(s, &a)| s * cov[a][b]).sum() };
+    for (f, &i) in fits.iter().zip(&layout.y) {
+        for &b in x {
+            let v = part(f, b, &cov);
+            cov[i][b] = v;
+            cov[b][i] = v;
+        }
+        mean[i] = f.beta.iter().zip(x).map(|(s, &a)| s * mean[a]).sum::<f64>() + if cats[i] == 0 { f.tau[0] } else { 0.0 };
+    }
+    let through: Mat = fits.iter().map(|f| layout.y.iter().map(|&j| f.beta.iter().zip(x).map(|(s, &a)| s * cov[a][j]).sum()).collect()).collect();
+    for (a, &i) in layout.y.iter().enumerate() {
+        for (b, &j) in layout.y.iter().enumerate() {
+            cov[i][j] += through[a][b];
+        }
+    }
+    Some(Sample { n: nf, layout, s, gamma, cov, mean })
+}
+
+/// Turns a model built for continuous variables (with a mean structure) into one of ordinal ones: thresholds as
+/// parameters, no intercepts or residual variances of their own, and scale factors where they can be estimated.
+/// `cats` as in [`sample`]; `equal` and `partial` as [`Model::equate`] takes them, plus "thresholds".
+pub fn setup(model: &mut Model, cats: &[usize], samples: &[Sample], equal: &[String], partial: &[String], std_lv: bool) -> Result<()> {
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let partial: Vec<String> = partial.iter().map(|s| squash(s)).collect();
+    let has = |k: &str| equal.iter().any(|e| e == k);
+    let left = |name: String| partial.contains(&squash(&name));
+    let mut next = model.nfree;
+    let mut fresh = || {
+        next += 1;
+        Some(next - 1)
+    };
+    model.ordinal = (0..model.p()).filter(|&i| cats[i] > 0).collect();
+    let ordinal = model.ordinal.clone();
+    let theta = model.theta_scale;
+    // How many of an item's thresholds are held equal: one fixes the place of the latent response in the later groups,
+    // two its scale as well (Wu & Estabrook, 2016).
+    let held = |i: usize, name: &str| if has("thresholds") { (0..cats[i] - 1).filter(|t| !left(format!("{name}|t{}", t + 1))).count() } else { 0 };
+    for q in &mut model.params {
+        let i = q.i;
+        if !ordinal.contains(&i) || q.mat == Matrix::A || (q.mat == Matrix::S && q.j != i) {
+            continue;
+        }
+        if q.user {
+            return Err(Error::Invalid(format!("{} is ordinal, so its {} can't be set in the model: thresholds take their place. Remove the line \"{}\".", q.lhs, if q.op == "~1" { "intercept" } else { "variance" }, q.name())));
+        }
+        let k = if q.group > 0 { held(i, &q.lhs) } else { 0 };
+        let name = q.name();
+        let free = if q.op == "~1" { k >= 1 && (!has("intercepts") || left(name)) } else { theta && k >= 2 && (!has("residuals") || left(name)) };
+        q.free = if free { fresh() } else { None };
+        q.value = if q.op == "~1" { 0.0 } else { 1.0 };
+        q.start_given = true;
+    }
+    for (g, smp) in samples.iter().enumerate() {
+        for &i in &ordinal {
+            let name = model.obs[i].clone();
+            let new = |op: &'static str, rhs: String, value: f64, free: Option<usize>, mat: Matrix, j: usize| Param { group: g, lhs: name.clone(), op, rhs, label: None, free, value, start_given: true, user: false, exo: false, mat, i, j };
+            for (k, st) in smp.layout.stats.iter().enumerate() {
+                if let Stat::Threshold(v, t) = *st {
+                    if v == i {
+                        model.params.push(new("|", format!("t{}", t + 1), smp.s[k], fresh(), Matrix::T, t));
+                    }
+                }
+            }
+            if !theta && g > 0 && held(i, &name) >= 2 {
+                model.params.push(new("~*~", name.clone(), 1.0, fresh(), Matrix::D, i));
+            }
+        }
+    }
+    model.nfree = next;
+    // Equal intercepts let the factor means of the later groups be estimated, but with ordinal variables only once
+    // the thresholds are equal too.
+    let kinds: Vec<String> = equal.iter().filter(|k| k.as_str() != "intercepts" || has("thresholds") || ordinal.len() < samples[0].layout.y.len()).cloned().collect();
+    model.equate(&kinds, &partial, std_lv)?;
+    // Rows that say only that a mean is 0 are left out.
+    model.params.retain(|q| q.mat != Matrix::M || q.free.is_some() || q.user || q.exo || q.value != 0.0);
+    model.meanstructure = model.params.iter().any(|q| q.mat == Matrix::M);
+    model.renumber();
+    Ok(())
+}
+
+/// One group's σ(θ), in the layout's order, and with `sets` the derivatives by each set of places (statistic by set).
+fn implied(model: &Model, layout: &Layout, g: usize, th: &[f64], sets: &[Vec<Place>]) -> Option<(Vec<f64>, Mat)> {
+    let im: Implied = model.implied_given_x(g, th)?;
+    let p = model.p();
+    let mut tau: Vec<Vec<f64>> = vec![Vec::new(); p];
+    for q in model.params.iter().filter(|q| q.group == g && q.mat == Matrix::T) {
+        if tau[q.i].len() <= q.j {
+            tau[q.i].resize(q.j + 1, 0.0);
+        }
+        tau[q.i][q.j] = q.free.map_or(q.value, |k| th[k]);
+    }
+    let d = &im.scale;
+    let sigma: Vec<f64> = layout
+        .stats
+        .iter()
+        .map(|st| match *st {
+            Stat::Threshold(i, t) => d[i] * (tau[i][t] - im.mean[i]),
+            Stat::Mean(i) => im.mean[i],
+            Stat::Slope(i, x) => d[i] * im.b[i][x],
+            Stat::Var(i) => im.full[i][i],
+            Stat::Cov(i, j) => d[i] * d[j] * im.full[i][j],
+        })
+        .collect();
+    let mut delta = vec![vec![0.0; sets.len()]; layout.stats.len()];
+    for (k, set) in sets.iter().enumerate() {
+        if !set.iter().any(|pl| pl.group == g) {
+            continue;
+        }
+        let (mut dc, mut dm) = (vec![vec![0.0; p]; p], vec![0.0; p]);
+        let mut ds = vec![0.0; p];
+        let mut dt: Vec<(usize, usize)> = Vec::new();
+        let mut db = vec![vec![0.0; p]; if layout.x.is_empty() { 0 } else { p }];
+        for pl in set.iter().filter(|pl| pl.group == g) {
+            match pl.mat {
+                Matrix::T => dt.push((pl.i, pl.j)),
+                Matrix::D => ds[pl.i] += 1.0,
+                _ => im.derivative(pl, p, &mut dc, &mut dm),
+            }
+            if pl.mat == Matrix::A {
+                for r in 0..db.len() {
+                    for &x in &layout.x {
+                        db[r][x] += im.b[r][pl.i] * im.b[pl.j][x];
+                    }
+                }
+            }
+        }
+        if model.theta_scale {
+            for &i in &model.ordinal {
+                ds[i] = -0.5 * d[i].powi(3) * dc[i][i];
+            }
+        }
+        for (row, st) in delta.iter_mut().zip(&layout.stats) {
+            row[k] = match *st {
+                Stat::Threshold(i, t) => ds[i] * (tau[i][t] - im.mean[i]) + d[i] * (dt.iter().filter(|v| **v == (i, t)).count() as f64 - dm[i]),
+                Stat::Mean(i) => dm[i],
+                Stat::Slope(i, x) => ds[i] * im.b[i][x] + d[i] * db[i][x],
+                Stat::Var(i) => dc[i][i],
+                Stat::Cov(i, j) => (ds[i] * d[j] + d[i] * ds[j]) * im.full[i][j] + d[i] * d[j] * dc[i][j],
+            };
         }
     }
     Some((sigma, delta))
 }
 
-fn mat_mul(a: &Mat, b: &Mat) -> Mat {
-    let n = b.first().map_or(0, Vec::len);
-    a.iter().map(|r| (0..n).map(|j| r.iter().zip(b).map(|(x, br)| x * br[j]).sum()).collect()).collect()
+/// SRMR of one group: the residual correlations, the thresholds' and means' residuals left out as lavaan does.
+pub fn srmr(model: &Model, s: &Sample, g: usize, th: &[f64]) -> Option<f64> {
+    let sigma = implied(model, &s.layout, g, th, &[])?.0;
+    let var = |v: &[f64], i: usize| s.layout.stats.iter().position(|st| *st == Stat::Var(i)).map_or(1.0, |k| v[k]);
+    let mut ss = 0.0;
+    for (k, st) in s.layout.stats.iter().enumerate() {
+        if let Stat::Cov(i, j) = *st {
+            ss += (s.s[k] / (var(&s.s, i) * var(&s.s, j)).sqrt() - sigma[k] / (var(&sigma, i) * var(&sigma, j)).sqrt()).powi(2);
+        }
+    }
+    let p = s.layout.y.len();
+    Some((ss / (p * (p + 1) / 2) as f64).sqrt())
 }
 
-fn transpose(a: &Mat) -> Mat {
-    let n = a.first().map_or(0, Vec::len);
-    (0..n).map(|j| a.iter().map(|r| r[j]).collect()).collect()
+/// Every group's implied statistics in turn (for checking identification).
+pub fn statistics(model: &Model, th: &[f64]) -> Option<Vec<f64>> {
+    let layout = Layout::of(model);
+    let mut out = Vec::new();
+    for g in 0..model.groups {
+        out.extend(implied(model, &layout, g, th, &[])?.0);
+    }
+    Some(out)
 }
 
 /// The result of a DWLS fit.
@@ -448,132 +850,280 @@ pub struct Dwls {
     pub b: f64,
 }
 
-/// tr(UΓ) and tr((UΓ)²) for Jacobian Δ (rows: statistics).
-fn traces(w: &[f64], gamma: &Mat, delta: &Mat) -> Option<(f64, f64)> {
-    let m = w.len();
-    let q = delta.first().map_or(0, Vec::len);
-    let wd: Mat = (0..m).map(|r| (0..q).map(|c| w[r] * delta[r][c]).collect()).collect();
-    let mut u: Mat = (0..m).map(|r| (0..m).map(|c| if r == c { w[r] } else { 0.0 }).collect()).collect();
-    if q > 0 {
-        let dwd = mat_mul(&transpose(delta), &wd);
-        let inv = invert(&dwd)?;
-        let corr = mat_mul(&mat_mul(&wd, &inv), &transpose(&wd));
-        for r in 0..m {
-            for c in 0..m {
-                u[r][c] -= corr[r][c];
+/// Each group's weight in the discrepancy, times N.
+fn share(s: &Sample) -> f64 {
+    s.n - 1.0
+}
+
+fn weights(s: &Sample) -> Vec<f64> {
+    (0..s.s.len()).map(|k| 1.0 / s.gamma[k][k]).collect()
+}
+
+/// aᵀ diag(w) b.
+fn weighted(a: &Mat, w: &[f64], b: &Mat) -> Mat {
+    let (q, r) = (a.first().map_or(0, Vec::len), b.first().map_or(0, Vec::len));
+    let mut out = vec![vec![0.0; r]; q];
+    for ((x, w), y) in a.iter().zip(w).zip(b) {
+        for (i, xi) in x.iter().enumerate().filter(|(_, v)| **v != 0.0) {
+            for (o, yj) in out[i].iter_mut().zip(y) {
+                *o += xi * w * yj;
             }
         }
     }
-    let ug = mat_mul(&u, gamma);
-    let t1 = (0..m).map(|i| ug[i][i]).sum();
-    let t2 = (0..m).map(|i| (0..m).map(|j| ug[i][j] * ug[j][i]).sum::<f64>()).sum();
-    Some((t1, t2))
+    out
+}
+
+fn add(a: &mut Mat, b: &Mat, f: f64) {
+    for (r, s) in a.iter_mut().zip(b) {
+        r.iter_mut().zip(s).for_each(|(x, y)| *x += f * y);
+    }
+}
+
+/// tr(UΓ) and tr((UΓ)²) with U = W − WΔ K Δ'W. The groups are independent, so Γ is block diagonal.
+fn traces(smp: &[Sample], delta: &[Mat], k: &Mat, own: bool) -> (f64, f64) {
+    let total: f64 = smp.iter().map(|s| s.n).sum();
+    let scaled = |m: &Mat, f: f64| -> Mat { m.iter().map(|r| r.iter().map(|v| v * f).collect()).collect() };
+    let sets: Vec<(Vec<f64>, Mat)> = smp.iter().map(|s| (weights(s).iter().map(|w| w * s.n / total).collect(), scaled(&s.gamma, total / s.n))).collect();
+    let (mut t1, mut t2) = (0.0, 0.0);
+    for (g, (wg, gg)) in sets.iter().enumerate() {
+        for (h, (wh, gh)) in sets.iter().enumerate() {
+            // U_gh Γ_h and U_hg Γ_g.
+            let block = |a: usize, wa: &[f64], b: usize, wb: &[f64], gb: &Mat| -> Mat {
+                let dk = mul(&delta[a], k);
+                let m: Mat = dk.iter().zip(wa).map(|(r, w)| delta[b].iter().zip(wb).map(|(c, v)| -w * v * r.iter().zip(c).map(|(x, y)| x * y).sum::<f64>()).collect()).collect();
+                let mut m = m;
+                if a == b && own {
+                    for i in 0..m.len() {
+                        m[i][i] += wa[i];
+                    }
+                }
+                mul(&m, gb)
+            };
+            let one = block(g, wg, h, wh, gh);
+            let two = if g == h { one.clone() } else { block(h, wh, g, wg, gg) };
+            if g == h {
+                t1 += (0..one.len()).map(|i| one[i][i]).sum::<f64>();
+            }
+            t2 += one.iter().enumerate().map(|(i, r)| r.iter().enumerate().map(|(j, v)| v * two[j][i]).sum::<f64>()).sum::<f64>();
+        }
+    }
+    (t1, t2)
+}
+
+/// The Jacobian of each group at θ.
+fn jacobians(model: &Model, smp: &[Sample], th: &[f64], sets: &[Vec<Place>]) -> Option<Vec<Mat>> {
+    (0..model.groups).map(|g| implied(model, &smp[g].layout, g, th, sets).map(|x| x.1)).collect()
+}
+
+/// Σ_g n_g/N Δ'WΔ.
+fn information(smp: &[Sample], delta: &[Mat]) -> Mat {
+    let total: f64 = smp.iter().map(|s| s.n).sum();
+    let q = delta.first().and_then(|d| d.first()).map_or(0, Vec::len);
+    let mut out = vec![vec![0.0; q]; q];
+    for (s, d) in smp.iter().zip(delta) {
+        add(&mut out, &weighted(d, &weights(s), d), s.n / total);
+    }
+    out
 }
 
 /// Fits the model by DWLS from its current values.
-pub fn fit(model: &Model, smp: &Sample) -> Option<Dwls> {
+pub fn fit(model: &Model, smp: &[Sample]) -> Option<Dwls> {
     let places = super::estimate::places(model);
-    let w: Vec<f64> = (0..smp.s.len()).map(|k| 1.0 / smp.gamma[k][k]).collect();
+    let total: f64 = smp.iter().map(|s| s.n).sum();
+    let w: Vec<Vec<f64>> = smp.iter().map(|s| weights(s).iter().map(|w| w * share(s) / total).collect()).collect();
+    let q = model.nfree;
     let obj = |th: &[f64]| -> Option<f64> {
-        let (sigma, _) = implied(model, smp, &places, th)?;
-        Some(smp.s.iter().zip(&sigma).zip(&w).map(|((s, g), wk)| wk * (s - g).powi(2)).sum())
+        let mut f = 0.0;
+        for (g, s) in smp.iter().enumerate() {
+            let sigma = implied(model, &s.layout, g, th, &[])?.0;
+            f += s.s.iter().zip(&sigma).zip(&w[g]).map(|((s, o), w)| w * (s - o).powi(2)).sum::<f64>();
+        }
+        f.is_finite().then_some(f)
     };
+    // Δ'W(s − σ) and Δ'WΔ.
+    let slope = |th: &[f64]| -> Option<(Vec<f64>, Mat)> {
+        let mut g1 = vec![0.0; q];
+        let mut h = vec![vec![0.0; q]; q];
+        for (g, s) in smp.iter().enumerate() {
+            let (sigma, delta) = implied(model, &s.layout, g, th, &places)?;
+            for (r, row) in delta.iter().enumerate() {
+                let e = w[g][r] * (s.s[r] - sigma[r]);
+                g1.iter_mut().zip(row).for_each(|(a, d)| *a += d * e);
+            }
+            add(&mut h, &weighted(&delta, &w[g], &delta), 1.0);
+        }
+        Some((g1, h))
+    };
+    // Gauss-Newton with Levenberg's damping, which is taken off as the steps succeed.
     let mut th = model.theta();
     let mut f = obj(&th)?;
+    let mut damp = 1e-3;
     let mut converged = false;
     let mut iterations = 0;
-    for it in 0..1000 {
+    'outer: for it in 0..2000 {
         iterations = it + 1;
-        let (sigma, delta) = implied(model, smp, &places, &th)?;
-        let q = th.len();
-        let mut dwd = vec![vec![0.0; q]; q];
-        let mut dwe = vec![0.0; q];
-        for (r, row) in delta.iter().enumerate() {
-            let e = smp.s[r] - sigma[r];
-            for a in 0..q {
-                dwe[a] += row[a] * w[r] * e;
-                for c in 0..q {
-                    dwd[a][c] += row[a] * w[r] * row[c];
-                }
-            }
-        }
-        let inv = invert(&dwd)?;
-        let step: Vec<f64> = inv.iter().map(|r| r.iter().zip(&dwe).map(|(a, b)| a * b).sum()).collect();
-        if dwe.iter().all(|g| g.abs() < 1e-13) {
+        let (g, h) = slope(&th)?;
+        if g.iter().all(|v| v.abs() < 1e-13) {
             converged = true;
             break;
         }
-        let mut alpha = 1.0;
-        let mut moved = false;
-        while alpha > 1e-10 {
-            let cand: Vec<f64> = th.iter().zip(&step).map(|(t, s)| t + alpha * s).collect();
-            if let Some(fc) = obj(&cand) {
-                if fc <= f + 1e-15 {
-                    let tiny = step.iter().all(|s| (alpha * s).abs() < 1e-12);
-                    th = cand;
-                    f = fc;
-                    moved = true;
-                    converged = tiny;
+        loop {
+            let mut a = h.clone();
+            (0..q).for_each(|k| a[k][k] += damp * h[k][k].max(1e-10));
+            if let Some(inv) = invert(&a) {
+                let step: Vec<f64> = inv.iter().map(|r| r.iter().zip(&g).map(|(a, b)| a * b).sum()).collect();
+                let cand: Vec<f64> = th.iter().zip(&step).map(|(t, s)| t + s).collect();
+                if let Some(fc) = obj(&cand).filter(|fc| *fc <= f + 1e-15) {
+                    let small = step.iter().zip(&th).all(|(s, t)| s.abs() < 1e-11 * t.abs().max(1.0));
+                    (th, f) = (cand, fc);
+                    damp = if damp < 1e-10 { 0.0 } else { damp / 10.0 };
+                    if small {
+                        converged = true;
+                        break 'outer;
+                    }
                     break;
                 }
             }
-            alpha /= 2.0;
-        }
-        if !moved || converged {
-            converged = converged || !moved;
-            break;
+            damp = if damp == 0.0 { 1e-9 } else { damp * 10.0 };
+            if damp > 1e12 {
+                converged = g.iter().all(|v| v.abs() < 1e-6);
+                break 'outer;
+            }
         }
     }
-    let (_, delta) = implied(model, smp, &places, &th)?;
-    let q = th.len();
-    let m = smp.s.len();
-    let wd: Mat = (0..m).map(|r| (0..q).map(|c| w[r] * delta[r][c]).collect()).collect();
-    let dwd = mat_mul(&transpose(&delta), &wd);
-    // The bread is the observed information, half the Hessian of F (lavaan's default information.bread for these
-    // estimators), by central differences of the gradient −2Δ'W(s − σ).
-    let grad = |t: &[f64]| -> Option<Vec<f64>> {
-        let (sigma, d) = implied(model, smp, &places, t)?;
-        Some((0..q).map(|k| -2.0 * (0..m).map(|r| d[r][k] * w[r] * (smp.s[r] - sigma[r])).sum::<f64>()).collect())
-    };
-    let mut hess = vec![vec![0.0; q]; q];
+    let deltas = jacobians(model, smp, &th, &places)?;
+    let dwd = information(smp, &deltas);
+    // The bread is the observed information, half the Hessian of F, by central differences of the gradient.
+    let mut bread = vec![vec![0.0; q]; q];
     for k in 0..q {
         let h = 1e-5 * th[k].abs().max(1.0);
         let (mut up, mut dn) = (th.clone(), th.clone());
         up[k] += h;
         dn[k] -= h;
-        let (gu, gd) = (grad(&up)?, grad(&dn)?);
+        let (gu, gd) = (slope(&up)?.0, slope(&dn)?.0);
         for j in 0..q {
-            hess[j][k] = (gu[j] - gd[j]) / (2.0 * h);
+            let v = (gd[j] - gu[j]) / (4.0 * h);
+            bread[j][k] += v;
+            bread[k][j] += v;
         }
     }
-    let bread: Mat = (0..q).map(|i| (0..q).map(|j| 0.25 * (hess[i][j] + hess[j][i])).collect()).collect();
     let inv = invert(&bread)?;
-    let meat = mat_mul(&mat_mul(&transpose(&wd), &smp.gamma), &wd);
-    // lavaan scales this observed information by (N − 1)/N, which puts (N/(N − 1))² into the covariance.
-    let n = smp.n;
-    let scale = n * n / (n - 1.0).powi(3);
-    let v: Mat = mat_mul(&mat_mul(&inv, &meat), &inv).into_iter().map(|r| r.into_iter().map(|x| x * scale).collect()).collect();
+    let mut meat = vec![vec![0.0; q]; q];
+    for (s, d) in smp.iter().zip(&deltas) {
+        let wd: Mat = d.iter().zip(weights(s)).map(|(r, w)| r.iter().map(|v| v * w).collect()).collect();
+        // Here lavaan gives each group the share n/N, not (n − 1)/N, and then divides by N − G rather than N.
+        add(&mut meat, &mul(&mul(&transpose(&wd), &s.gamma), &wd), s.n / total / (total - smp.len() as f64));
+    }
+    let v = mul(&mul(&inv, &meat), &inv);
+    let m: usize = smp.iter().map(|s| s.s.len()).sum();
     let df = m as f64 - q as f64;
-    // lavaan's least-squares test statistics use N − 1.
-    let chisq = (smp.n - 1.0) * f;
-    let (t1, t2) = traces(&w, &smp.gamma, &delta)?;
-    let a = (df / t2).sqrt();
-    let b = df - a * t1;
+    let (a, b) = if df > 0.0 {
+        let (t1, t2) = traces(smp, &deltas, &invert(&dwd)?, true);
+        let a = (df / t2).sqrt();
+        (a, df - a * t1)
+    } else {
+        (1.0, 0.0)
+    };
     let h = dwd.iter().map(|r| r.iter().map(|x| 2.0 * x).collect()).collect();
-    Some(Dwls { fit: Fit { theta: th, f, iterations, converged, h }, v, chisq, df, a, b })
+    Some(Dwls { fit: Fit { theta: th, f, iterations, converged, h }, v, chisq: total * f, df, a, b })
 }
 
-/// The independence (baseline) model: thresholds free, correlations zero. Its χ², df and scaled-shift a, b.
-pub fn baseline(smp: &Sample) -> Option<(f64, f64, f64, f64)> {
-    let nt: usize = smp.tau.iter().map(Vec::len).sum();
-    let m = smp.s.len();
-    let w: Vec<f64> = (0..m).map(|k| 1.0 / smp.gamma[k][k]).collect();
-    let f: f64 = (nt..m).map(|k| w[k] * smp.s[k] * smp.s[k]).sum();
-    let delta: Mat = (0..m).map(|r| (0..nt).map(|c| f64::from(u8::from(r == c))).collect()).collect();
-    let df = (m - nt) as f64;
-    let (t1, t2) = traces(&w, &smp.gamma, &delta)?;
+/// The independence (baseline) model: everything free but the residual correlations, which are zero. Its χ², df and
+/// scaled-shift a, b.
+pub fn baseline(smp: &[Sample]) -> Option<(f64, f64, f64, f64)> {
+    let free: usize = smp.iter().map(|s| s.layout.pairs).sum();
+    let (mut f, mut df, mut at) = (0.0, 0.0, 0);
+    let mut delta = Vec::new();
+    for s in smp {
+        let first = s.layout.pairs;
+        f += share(s) * (first..s.s.len()).map(|k| s.s[k] * s.s[k] / s.gamma[k][k]).sum::<f64>();
+        df += (s.s.len() - first) as f64;
+        delta.push((0..s.s.len()).map(|r| (0..free).map(|c| f64::from(u8::from(r < first && at + r == c))).collect()).collect::<Mat>());
+        at += first;
+    }
+    let (t1, t2) = traces(smp, &delta, &invert(&information(smp, &delta))?, true);
     let a = (df / t2).sqrt();
-    Some(((smp.n - 1.0) * f, df, a, df - a * t1))
+    Some((f, df, a, df - a * t1))
+}
+
+/// The test of the difference between two nested models of the same data: `free` with fewer restrictions than `held`.
+/// Satorra's (2000) statistic, scaled and shifted as Asparouhov and Muthén (2010), with each model's Jacobian at its own
+/// estimates: (Δχ², Δdf). `smp` lists the variables as the free model does.
+pub fn difference(free: (&Model, &[f64], f64), held: (&Model, &[f64], f64), smp: &[Sample]) -> Option<(f64, f64)> {
+    let jac = |m: &Model, th: &[f64]| -> Option<Vec<Mat>> {
+        let places = super::estimate::places(m);
+        let own = Layout::of(m);
+        (0..m.groups).map(|g| implied(m, &own, g, th, &places).map(|x| x.1)).collect()
+    };
+    // The held model may list the variables in another order: its statistics are lined up by name.
+    let (n1, n0) = (Layout::of(free.0).names(free.0), Layout::of(held.0).names(held.0));
+    let order: Vec<usize> = n1.iter().map(|n| n0.iter().position(|m| m == n)).collect::<Option<_>>()?;
+    if n0.len() != n1.len() || held.0.nfree >= free.0.nfree {
+        return None;
+    }
+    let d1 = jac(free.0, free.1)?;
+    let d0: Vec<Mat> = jac(held.0, held.1)?.into_iter().map(|d| order.iter().map(|&k| d[k].clone()).collect()).collect();
+    let q1 = free.0.nfree;
+    // The free model's parameters as the held model's move them, then the directions the held model leaves out.
+    let mut cross = vec![vec![0.0; held.0.nfree]; q1];
+    let mut gram = vec![vec![0.0; q1]; q1];
+    for (a, b) in d1.iter().zip(&d0) {
+        let one = vec![1.0; a.len()];
+        add(&mut gram, &weighted(a, &one, a), 1.0);
+        add(&mut cross, &weighted(a, &one, b), 1.0);
+    }
+    let h = mul(&invert(&gram)?, &cross);
+    let (vals, vecs) = crate::analysis::linalg::symmetric_eigen(&mul(&h, &transpose(&h)));
+    let ddf = q1 - held.0.nfree;
+    let mut idx: Vec<usize> = (0..q1).collect();
+    idx.sort_by(|&a, &b| vals[a].total_cmp(&vals[b]));
+    let a: Mat = idx[..ddf].iter().map(|&e| (0..q1).map(|r| vecs[r][e]).collect()).collect();
+    let pi = invert(&information(smp, &d1))?;
+    let ap = mul(&a, &pi);
+    let mid = invert(&mul(&ap, &transpose(&a)))?;
+    let k = mul(&mul(&transpose(&ap), &mid), &ap);
+    let (t1, t2) = traces(smp, &d1, &k, false);
+    let (t1, ddf) = (-t1, ddf as f64);
+    let scale = (ddf / t2).sqrt();
+    Some((scale * (held.2 - free.2) + ddf - scale * t1, ddf))
+}
+
+/// Tests of freeing each extra set of places, one at a time: (robust χ²(1), expected change). The score is divided by its
+/// own variance, which allows for the weights not being the inverse of Γ.
+pub fn scores(model: &Model, smp: &[Sample], th: &[f64], extra: &[Vec<Place>]) -> Option<Vec<Option<(f64, f64)>>> {
+    let mut sets = super::estimate::places(model);
+    let q = sets.len();
+    sets.extend(extra.iter().cloned());
+    let total: f64 = smp.iter().map(|s| s.n).sum();
+    let mut grad = vec![0.0; sets.len()];
+    let mut delta = Vec::new();
+    for (g, s) in smp.iter().enumerate() {
+        let (sigma, d) = implied(model, &s.layout, g, th, &sets)?;
+        for ((row, w), (o, i)) in d.iter().zip(weights(s)).zip(s.s.iter().zip(&sigma)) {
+            grad.iter_mut().zip(row).for_each(|(a, v)| *a += v * w * (o - i) * share(s) / total);
+        }
+        delta.push(d);
+    }
+    let info = information(smp, &delta);
+    let own = invert(&info[..q].iter().map(|r| r[..q].to_vec()).collect::<Mat>())?;
+    Some(
+        (q..sets.len())
+            .map(|k| {
+                // The part of the new parameter that the free ones can't stand in for.
+                let c: Vec<f64> = (0..q).map(|a| -(0..q).map(|b| own[a][b] * info[b][k]).sum::<f64>()).collect();
+                let cond = info[k][k] + c.iter().zip(&info[k]).map(|(a, b)| a * b).sum::<f64>();
+                if cond <= 1e-10 * info[k][k].abs().max(1e-300) {
+                    return None;
+                }
+                let mut var = 0.0;
+                for (s, d) in smp.iter().zip(&delta) {
+                    let e: Vec<f64> = d.iter().zip(weights(s)).map(|(r, w)| w * (r[k] + c.iter().zip(r).map(|(a, b)| a * b).sum::<f64>())).collect();
+                    var += s.n / total * e.iter().zip(&s.gamma).filter(|(a, _)| **a != 0.0).map(|(a, r)| a * r.iter().zip(&e).map(|(b, c)| b * c).sum::<f64>()).sum::<f64>();
+                }
+                Some((total * grad[k] * grad[k] / var, grad[k] / cond))
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

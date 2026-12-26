@@ -74,7 +74,7 @@ pub fn kinds_with(model: &Model, pr: Priors) -> Option<Vec<Kind>> {
                 };
                 Kind::Cov(sd(p.i)?, sd(p.j)?)
             }
-            Matrix::T => return None,
+            Matrix::T | Matrix::D => return None,
         });
     }
     Some(out)

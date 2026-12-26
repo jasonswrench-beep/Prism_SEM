@@ -327,7 +327,7 @@ fn maximize(pair: &Pair, ctx: &Ctx) -> Option<Fitted> {
 /// predictors `exo` fixed, and intercepts free except the level-1 intercepts of variables that also have a between
 /// part.
 fn open_model(obs: &[String], exo: &[usize], fixed_zero_mean: &[bool], base: bool) -> Model {
-    let mut m = Model { obs: obs.to_vec(), lat: Vec::new(), groups: 1, params: Vec::new(), nfree: 0, defined: Vec::new(), meanstructure: true, xvars: exo.to_vec(), ordinal: Vec::new() };
+    let mut m = Model { obs: obs.to_vec(), lat: Vec::new(), groups: 1, params: Vec::new(), nfree: 0, defined: Vec::new(), meanstructure: true, xvars: exo.to_vec(), ordinal: Vec::new(), theta_scale: false };
     let p = obs.len();
     for i in 0..p {
         for j in i..p {
