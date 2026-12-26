@@ -4,6 +4,7 @@
 | --- | --- |
 | Roughly normal, no gaps | Maximum likelihood (ML) |
 | Skewed or heavy-tailed | Robust (MLR) |
+| Ordered answers, above all with fewer than five | For ordinal variables (WLSMV) |
 | Some values missing | Tick **Use cases with missing values**, with ML or MLR |
 | You want an interval for an indirect effect | Leave **Monte Carlo** on, or choose the bootstrap |
 
@@ -16,6 +17,10 @@ Finds the values that make your data most likely. It assumes the variables are n
 ## Robust (MLR and MLM)
 
 The estimates are the same as with ML. The standard errors and χ² are corrected for non-normal data. MLM (Satorra-Bentler) does much the same but needs complete cases; choose it when a journal or an earlier study used it.
+
+## For ordinal variables (WLSMV)
+
+Weighted least squares for variables marked as ordinal, with corrected standard errors and χ². It needs complete cases. See [Ordinal answers](topic:ordinal).
 
 ## Missing values
 
@@ -34,6 +39,7 @@ Both use random numbers. The **seed** makes them repeat exactly, so report it.
 
 ## Other settings
 
+- **Compare the groups of**: see [Comparing groups](topic:groups).
 - **Give latent variables a variance of 1**: every loading is then estimated. Fit and standardized results stay the same.
 - **Estimate means and intercepts**: needed when means matter to your question.
 - **Latent growth model**: see [Growth over time](topic:growth).

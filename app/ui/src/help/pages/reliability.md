@@ -15,4 +15,10 @@ In the [team talk example](example:team_talk), HTMT for openness and listening i
 
 If two latent variables turn out to be nearly one, a [model with them combined](topic:comparing) shows whether the data can tell them apart.
 
+## Ordinal items, groups and general factors
+
+- With **WLSMV**, ω is the reliability of the sum of the answers as people gave them, not of the feelings behind them (Green & Yang, 2009). AVE does concern those feelings.
+- With **groups**, each has its own values.
+- With a **bifactor or higher-order model**, a table shows how much of a score is due to the general factor. See [Models built for you](topic:building).
+
 These numbers describe the items in this sample. They don't show that the items measure what you named them.

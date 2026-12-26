@@ -11,7 +11,7 @@ interface Job {
 }
 
 /** Shown once an estimation has taken a moment, with how far it has come and a way to stop it. */
-export function Progress({ name }: { name: string }) {
+export function Progress({ title }: { title: string }) {
   const [job, setJob] = useState<Job | null>(null);
   const [stopping, setStopping] = useState(false);
   useEffect(() => {
@@ -25,7 +25,7 @@ export function Progress({ name }: { name: string }) {
   };
   return (
     <Modal
-      title={`Estimating ${name}`}
+      title={title}
       onClose={stop}
       footer={
         <button type="button" className="btn" disabled={stopping} onClick={stop}>

@@ -1,21 +1,25 @@
 import { useState } from 'react';
 import { useApp } from '../context';
 import type { Options } from '../types';
+import { OrdinalDialog } from './DataDialogs';
+import { EqualDialog, equalWords, GroupSelect } from './Groups';
 import { Modal } from './Modal';
 
 /** How the model is estimated: the choices most people make here, the rest in a dialog. */
 export function MethodPanel() {
   const { model, state, act } = useApp();
-  const [more, setMore] = useState(false);
+  const [open, setOpen] = useState<'more' | 'ordinal' | 'equal' | null>(null);
+  const close = () => setOpen(null);
   const o = model.options;
   const set = (x: Partial<Options>) => act('set_options', { id: model.id, options: { ...o, ...x } });
   const matrix = state.data?.kind === 'matrix';
+  const wlsmv = o.estimator === 'wlsmv';
   return (
     <section data-help="methods">
       <h2 className="second">Method</h2>
       <label className="field">
         Estimation
-        <select className="input" value={o.estimator} onChange={(e) => set({ estimator: e.target.value as Options['estimator'], ...(e.target.value === 'mlm' ? { missing: 'listwise' as const } : {}) })}>
+        <select className="input" value={o.estimator} onChange={(e) => set({ estimator: e.target.value as Options['estimator'], ...(e.target.value === 'mlm' || e.target.value === 'wlsmv' ? { missing: 'listwise' as const } : {}), ...(e.target.value === 'wlsmv' ? { bootstrap: 0, growth: false } : {}) })}>
           <option value="ml">Maximum likelihood (ML)</option>
           <option value="mlr" disabled={matrix}>
             Robust, for non-normal data (MLR)
@@ -23,21 +27,45 @@ export function MethodPanel() {
           <option value="mlm" disabled={matrix}>
             Robust, Satorra-Bentler (MLM)
           </option>
+          <option value="wlsmv" disabled={matrix}>
+            For ordinal variables (WLSMV)
+          </option>
         </select>
       </label>
       <label className="tick">
-        <input type="checkbox" checked={o.missing === 'fiml'} disabled={matrix || o.estimator === 'mlm'} onChange={(e) => set({ missing: e.target.checked ? 'fiml' : 'listwise' })} /> Use cases with missing values (full information)
+        <input type="checkbox" checked={o.missing === 'fiml'} disabled={matrix || o.estimator === 'mlm' || wlsmv} onChange={(e) => set({ missing: e.target.checked ? 'fiml' : 'listwise' })} /> Use cases with missing values (full information)
       </label>
-      <button type="button" className="btn" onClick={() => setMore(true)}>
+      {wlsmv && state.data?.kind === 'cases' && (
+        <button type="button" className="btn" onClick={() => setOpen('ordinal')}>
+          Ordinal variables…
+        </button>
+      )}
+      <div data-help="groups">
+        <GroupSelect />
+        {o.group && (
+          <>
+            <p className="small">
+              Held equal: {equalWords(o.group_equal)}
+              {o.group_equal.length > 0 && o.group_partial.length > 0 && `, except ${o.group_partial.join(', ')}`}
+            </p>
+            <button type="button" className="btn" onClick={() => setOpen('equal')}>
+              What is held equal…
+            </button>
+          </>
+        )}
+      </div>
+      <button type="button" className="btn" onClick={() => setOpen('more')}>
         More settings…
       </button>
-      {more && (
+      {open === 'ordinal' && state.data && <OrdinalDialog data={state.data} onClose={close} />}
+      {open === 'equal' && <EqualDialog onClose={close} />}
+      {open === 'more' && (
         <Settings
           options={o}
           matrix={matrix}
-          onClose={() => setMore(false)}
+          onClose={close}
           onSet={async (x) => {
-            if (await set(x)) setMore(false);
+            if (await set(x)) close();
           }}
         />
       )}
@@ -61,9 +89,10 @@ function Settings({ options, matrix, onSet, onClose }: { options: Options; matri
           ? 'The seed is a whole number.'
           : null;
   const done = () => onSet({ ...o, bootstrap: how === 'boot' ? whole(boot) : 0, monte_carlo: how === 'mc' ? whole(draws) : 0, seed: whole(seed) });
-  const tick = (key: 'std_lv' | 'meanstructure' | 'growth' | 'bias_corrected', label: string, hint: string) => (
+  const wlsmv = options.estimator === 'wlsmv';
+  const tick = (key: 'std_lv' | 'meanstructure' | 'growth' | 'bias_corrected', label: string, hint: string, disabled = false) => (
     <label className="tick">
-      <input type="checkbox" checked={o[key]} onChange={(e) => setO({ ...o, [key]: e.target.checked })} />
+      <input type="checkbox" disabled={disabled} checked={o[key]} onChange={(e) => setO({ ...o, [key]: e.target.checked })} />
       <span>
         {label}
         <span className="hint">{hint}</span>
@@ -89,8 +118,8 @@ function Settings({ options, matrix, onSet, onClose }: { options: Options; matri
       <fieldset className="choices">
         <legend>The model</legend>
         {tick('std_lv', 'Give latent variables a variance of 1', 'Instead of fixing each first loading at 1.')}
-        {tick('meanstructure', 'Estimate means and intercepts', matrix ? 'Needs the means to be entered with the matrix.' : 'Always done when full information is used.')}
-        {tick('growth', 'Latent growth model', 'Observed intercepts are fixed at 0 and the means of the latent variables are estimated.')}
+        {tick('meanstructure', 'Estimate means and intercepts', matrix ? 'Needs the means to be entered with the matrix.' : wlsmv ? 'WLSMV has thresholds instead.' : 'Always done with full information or groups.', wlsmv)}
+        {tick('growth', 'Latent growth model', 'Observed intercepts are fixed at 0 and the means of the latent variables are estimated.', wlsmv)}
       </fieldset>
       <fieldset className="choices">
         <legend>Confidence intervals of indirect effects</legend>
@@ -99,7 +128,7 @@ function Settings({ options, matrix, onSet, onClose }: { options: Options; matri
           <input className="input short" aria-label="Monte Carlo draws" value={draws} disabled={how !== 'mc'} onChange={(e) => setDraws(e.target.value)} /> draws
         </label>
         <label>
-          <input type="radio" name="how" checked={how === 'boot'} disabled={matrix} onChange={() => setHow('boot')} /> Bootstrap, with
+          <input type="radio" name="how" checked={how === 'boot'} disabled={matrix || wlsmv} onChange={() => setHow('boot')} /> Bootstrap, with
           <input className="input short" aria-label="Bootstrap samples" value={boot} disabled={how !== 'boot'} onChange={(e) => setBoot(e.target.value)} /> samples
         </label>
         {how === 'boot' && tick('bias_corrected', 'Bias-corrected intervals', 'Instead of plain percentiles.')}

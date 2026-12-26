@@ -20,7 +20,7 @@ test('every page is listed and has a title', () => {
 
 test('every link leads somewhere', () => {
   const examples = [...source('../../../../crates/prism-sem-app/src/teaching.rs').matchAll(/\bid: "(\w+)"/g)].map((m) => m[1]);
-  assert.equal(examples.length, 4);
+  assert.equal(examples.length, 5);
   for (const p of pages)
     for (const [, to] of p.text.matchAll(/\]\(([^)]+)\)/g)) {
       const [kind, id] = to.split(':');
@@ -32,7 +32,7 @@ test('every place in the window that names a page names one there is', () => {
   const files = readdirSync(new URL('../components/', import.meta.url)).map((f) => source(`../components/${f}`));
   const named = [...files.join('\n').matchAll(/data-help="([\w-]+)"/g)].map((m) => m[1]);
   const sections = [...source('../components/ResultsScreen.tsx').matchAll(/help: '([\w-]+)'/g)].map((m) => m[1]);
-  assert.ok(named.length >= 3 && sections.length === 10);
+  assert.ok(named.length >= 3 && sections.length === 11);
   for (const id of [...named, ...sections]) assert.ok(ORDER.includes(id), id);
 });
 

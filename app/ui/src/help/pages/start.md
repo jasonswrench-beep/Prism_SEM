@@ -19,9 +19,10 @@ All of these data were made up for learning.
 - [Work support, stress and burnout](example:work_support): mediation with latent variables, used in [Your first model](topic:first-model) and [Comparing models](topic:comparing)
 - [A questionnaire on talk in teams](example:team_talk): a factor analysis with skewed answers and gaps, used in [When a model misses](topic:misfit)
 - [Reading over four terms](example:reading_growth): growth over time, used in [Growth over time](topic:growth)
+- [A course, in a room and online](example:course_climate): ordinal answers, two groups and a general factor, used in [Comparing groups](topic:groups) and [Models built for you](topic:building)
 - [Grades, from a matrix](example:class_grades): a model from published correlations, used in [Models from a published matrix](topic:matrix)
 
-**Project › Open an example…** offers the same four, and can open the data alone so you can draw the model yourself.
+**Project › Open an example…** offers the same five, and can open the data alone so you can draw the model yourself.
 
 ## This help
 

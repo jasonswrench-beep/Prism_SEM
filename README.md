@@ -13,11 +13,14 @@ it. There is nothing to download yet: wider testing and a Windows release come n
   variables before modeling them.
 - **Model**: draw the model, type it, or fill in a list of paths. The three stay in step, and a change to the diagram
   leaves the rest of what you typed as it was. A checklist says what is missing before the model can be estimated.
+  Factor, bifactor, higher-order and latent growth models can be built from a few choices.
 - **Results**: fit with notes on reading it, the diagram with estimates, effects, reliability, residuals, modification
   indices, comparisons of the models in a project, a results paragraph, and a report for Word.
-- **Help**: twenty pages beside the work, opened with F1 at the one about the current screen. They start with a first
+- **Ordinal answers and groups**: mark variables as ordinal, fit a model to several groups at once, and test measurement
+  invariance step by step, letting single items differ where the groups do.
+- **Help**: twenty-three pages beside the work, opened with F1 at the one about the current screen. They start with a first
   model, step by step, and explain how to choose a method and read the results.
-- **Examples**: four projects with data made up for learning.
+- **Examples**: five projects with data made up for learning.
 
 A project (`.psem`) keeps the data, every model and their results in one file. The app makes no network connections.
 Starting it with the path of a project or data file opens that file, which is how another program can hand it data.
@@ -36,7 +39,7 @@ Starting it with the path of a project or data file opens that file, which is ho
 
 ## How it is checked
 
-`cargo test --release` fits 42 reference models to data made for this project and compares the results with the R package
+`cargo test --release` fits 57 reference models to data made for this project and compares the results with the R package
 lavaan: estimates to 5 decimals, standard errors and fit to 4 (large statistics to the same number of significant
 digits). The references were made with lavaan 0.7-4. Robust versions of CFI, TLI and RMSEA aren't given for ordinal data
 or for missing data without robust estimation, so those aren't compared.

@@ -61,6 +61,9 @@ export function inWords(e: DEdge): string {
 
 export const sameEdge = (a: DEdge, b: DEdge) => a.kind === b.kind && ((a.from === b.from && a.to === b.to) || (a.kind === 'covariance' && a.from === b.to && a.to === b.from));
 
+/** A covariance fixed at 0, which a figure shows by drawing no arrow. */
+export const isAbsent = (e: DEdge) => e.kind === 'covariance' && !!e.modifier?.trim() && Number(e.modifier) === 0;
+
 /** What an arrow drawn from `a` to `b` means, from the kinds of its ends. */
 export function inferKind(a: DNode, b: DNode): EdgeKind {
   if (a.kind === 'latent' && b.kind === 'observed') return 'loading';

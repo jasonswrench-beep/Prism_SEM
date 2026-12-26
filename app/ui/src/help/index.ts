@@ -2,8 +2,8 @@
 
 export const GROUPS: { title: string; pages: string[] }[] = [
   { title: 'Learn', pages: ['start', 'first-model'] },
-  { title: 'Data and model', pages: ['data', 'matrix', 'drawing', 'syntax', 'methods', 'ready'] },
-  { title: 'Results', pages: ['fit', 'estimates', 'effects', 'reliability', 'misfit', 'comparing', 'growth', 'report'] },
+  { title: 'Data and model', pages: ['data', 'matrix', 'drawing', 'building', 'syntax', 'methods', 'ordinal', 'ready'] },
+  { title: 'Results', pages: ['fit', 'estimates', 'effects', 'reliability', 'misfit', 'comparing', 'groups', 'growth', 'report'] },
   { title: 'Look up', pages: ['projects', 'keyboard', 'words', 'accuracy'] },
 ];
 export const ORDER = GROUPS.flatMap((g) => g.pages);

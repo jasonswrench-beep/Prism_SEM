@@ -36,7 +36,7 @@ export function ModelScreen() {
   const node = (name: string) => nodes.find((n) => n.name === name);
 
   // Whether it can be estimated, looked at again after each change.
-  const version = JSON.stringify([model.text, model.options, nodes.map((n) => [n.name, n.kind]), state.data?.source, state.data?.variables.map((v) => [v.name, v.missing_values])]);
+  const version = JSON.stringify([model.text, model.options, nodes.map((n) => [n.name, n.kind]), state.data?.source, state.data?.variables.map((v) => [v.name, v.missing_values, v.ordinal])]);
   useEffect(() => {
     let live = true;
     const t = setTimeout(() => {

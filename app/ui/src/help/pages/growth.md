@@ -4,6 +4,10 @@ When the same people are measured several times, a growth model describes the li
 
 Open [Reading over four terms](example:reading_growth): the reading scores of 240 children in four terms.
 
+## Build it
+
+Press **Build a model…**, choose **Latent growth**, and add the measures in order, each with its time. Then choose the shape: **A straight line**, **A curve** (needs four times), or **Whatever the data show**. Predictors of the start and the change can be ticked there too.
+
 ## How it is written
 
 ```
@@ -15,7 +19,7 @@ growth =~ 0*read1 + 1*read2 +
 
 The loadings aren't estimated. They are the clock. `growth` counts 0, 1, 2 and 3 terms from the first, so `start` is the score in term 1 and `growth` is the change in each term. If the last measure came a year later instead, its number would be larger.
 
-**Latent growth model** must be ticked in **More settings…**. It is, in this example. You need at least three times of measurement, and four make a better test.
+**Latent growth model** must be ticked in **More settings…**. A built model has it, and so does this example. You need at least three times of measurement, and four make a better test.
 
 ## What it says
 
@@ -31,4 +35,4 @@ Estimate **Straight-line growth**. It fits very well: χ² (5) = 1.50, *p* = .91
 
 ## If a straight line doesn't fit
 
-Look at the residuals, then try letting the data set part of the clock: `growth =~ 0*read1 + 1*read2 + read3 + read4` lets the pace of change vary between terms.
+Look at the residuals, then try a curve, or letting the data set part of the clock: `growth =~ 0*read1 + 1*read2 + read3 + read4` lets the pace of change vary between terms. That is what **Whatever the data show** does, on another scale: there the last time is fixed at 1, so `growth` is the change from first to last.

@@ -1,22 +1,28 @@
 # Words used here
 
+- **Bifactor model**: one general factor and several narrower ones, all measured by the items directly.
 - **Case**: one person, team or other thing you measured; a row of the data.
 - **Confirmatory factor analysis (CFA)**: a model with latent variables and their items, and no paths between the latent variables.
 - **Constrain**: to fix a value, or hold two values equal, instead of estimating them.
 - **Covariance**: how much two variables go together. A correlation is a covariance in standard units.
 - **Degrees of freedom (df)**: known values minus estimated ones. See [Before you estimate](topic:ready).
 - **Endogenous**: predicted by something in the model. **Exogenous**: not predicted by anything in it.
+- **Higher-order factor**: a factor measured by other factors.
 - **Identified**: having exactly one best set of estimates.
 - **Implied covariance**: what the model says a covariance should be, given its estimates.
 - **Indicator** or **item**: an observed variable that measures a latent one.
+- **Intercept**: the value expected when every predictor is 0; for an item, where it starts.
+- **Invariance**: items working the same way in every group. **Partial invariance**: all but a few do.
 - **Latent variable** or **factor**: something not measured directly but through what its indicators share.
 - **Loading**: how strongly an indicator reflects its latent variable.
 - **Measurement model**: the part about indicators. **Structural model**: the paths between what they measure.
 - **Mediation**: an effect that passes through another variable.
 - **Nested**: one model is nested in another if you get it by removing or fixing parts of the other.
 - **Observed variable**: one that is in your data.
+- **Ordinal**: having an order but no known distance between its values.
 - **Parameter**: any value the model holds: a loading, path, variance, covariance or intercept.
 - **Path analysis**: a model of observed variables only.
 - **Residual**: what is left over. Of a variable, the part not explained. Of a model, observed minus implied.
 - **Saturated**: having no degrees of freedom, so it fits any data.
 - **Standardized**: in standard deviations instead of the original units.
+- **Threshold**: the point on the feeling behind an ordinal answer where one answer turns into the next.

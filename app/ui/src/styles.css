@@ -401,7 +401,8 @@ aside.card > * + *,
 .card.pad > * + * {
   margin-top: 10px;
 }
-[data-help='methods'] > * + * {
+[data-help='methods'] > * + *,
+[data-help='methods'] > [data-help='groups'] > * + * {
   margin-top: 10px;
 }
 [data-help='methods'] > h2.second {
@@ -1260,4 +1261,104 @@ details p {
 .tabled.brief .apa td {
   padding: 4px 6px;
   font-size: 13px;
+}
+
+/* Groups, invariance and the model builder */
+.row.bottom {
+  align-items: end;
+}
+.row.bottom .field {
+  min-width: 240px;
+}
+h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.released {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--wash);
+}
+.released ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+.steps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps li {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--edge);
+  border-radius: 9px;
+}
+.steps li.ok {
+  border-left-color: var(--ok-ink);
+}
+.steps li.review {
+  border-left-color: #b45309;
+}
+.steps h3 {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.steps p {
+  margin-top: 3px;
+}
+.verdict {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+}
+.steps .ok .verdict {
+  color: var(--ok-ink);
+}
+.steps .review .verdict {
+  color: var(--warn-ink);
+}
+.itemgroups {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.itemgroups li {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.itemgroups span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pickbox {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 2px 12px;
+  max-height: 150px;
+  margin: 6px 0 8px;
+  overflow: auto;
+}
+.pickbox label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.occasions {
+  width: auto;
+  margin-bottom: 8px;
+}
+.ticks {
+  max-height: 320px;
+  overflow: auto;
 }

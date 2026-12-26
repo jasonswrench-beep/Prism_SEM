@@ -10,6 +10,12 @@ export interface VariableInfo {
   numeric: boolean;
   missing_values: number[];
   missing: number;
+  /** Marked as ordered categories. */
+  ordinal: boolean;
+  /** How many different values it has, from 2 to 20; null with fewer or more. */
+  categories: number | null;
+  /** They are all whole numbers. */
+  whole: boolean;
 }
 
 export interface DataInfo {
@@ -33,7 +39,7 @@ export interface ProjectState {
 }
 
 export interface Options {
-  estimator: 'ml' | 'mlr' | 'mlm';
+  estimator: 'ml' | 'mlr' | 'mlm' | 'wlsmv';
   missing: 'listwise' | 'fiml';
   std_lv: boolean;
   meanstructure: boolean;
@@ -44,6 +50,10 @@ export interface Options {
   bias_corrected: boolean;
   monte_carlo: number;
   seed: number;
+  /** The variable whose groups the model is fitted to at once. */
+  group: string | null;
+  group_equal: string[];
+  group_partial: string[];
 }
 
 export interface ModelView {
@@ -104,8 +114,21 @@ export interface Result {
   paragraph: string | null;
   svg: string;
   alt: string;
+  groups: string[];
   method: string;
   cases: string;
+}
+
+/** The last test of measurement invariance of a model. */
+export interface Invariance {
+  id: number;
+  status: Status;
+  bundle: Shown;
+  paragraph: string | null;
+  method: string;
+  cases: string;
+  /** What was left free to differ. */
+  partial: string[];
 }
 
 export interface Screening {

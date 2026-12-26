@@ -1,10 +1,13 @@
+import { useState } from 'react';
 import { useApp } from '../context';
 import type { Status } from '../types';
+import { BuildDialog } from './BuildDialog';
 
 export const STATUS: Record<Status, string> = { none: 'Not estimated yet', current: 'Results up to date', stale: 'Results out of date' };
 
 /** The project's models, with what can be done to the one that is chosen. */
 export function ModelList({ manage }: { manage?: boolean }) {
+  const [building, setBuilding] = useState(false);
   const { state, model, act, choose, ask, askText } = useApp();
   const rename = async () => {
     const name = await askText('Rename model', 'Name', 'Rename', model.name);
@@ -31,6 +34,9 @@ export function ModelList({ manage }: { manage?: boolean }) {
           <button type="button" onClick={() => act('new_model')}>
             + New model
           </button>
+          <button type="button" onClick={() => setBuilding(true)}>
+            Build a model…
+          </button>
           <button type="button" aria-label={`Copy ${model.name}`} onClick={() => act('copy_model', { id: model.id })}>
             Copy
           </button>
@@ -42,6 +48,7 @@ export function ModelList({ manage }: { manage?: boolean }) {
           </button>
         </div>
       )}
+      {building && <BuildDialog onClose={() => setBuilding(false)} />}
     </>
   );
 }

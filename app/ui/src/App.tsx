@@ -222,22 +222,30 @@ export function App() {
   // ---------------------------------------------------------------- estimating
 
   const [estimating, setEstimating] = useState<string | null>(null);
+  const work = useCallback(
+    async (cmd: string, title: string) => {
+      await flush();
+      if (!model || estimating !== null) return false;
+      setMessage(null);
+      setEstimating(title);
+      try {
+        apply(await call<Answer>(cmd, { id: model.id }), false);
+        return true;
+      } catch (e) {
+        say((e as Error).message, true);
+        return false;
+      } finally {
+        setEstimating(null);
+      }
+    },
+    [apply, estimating, flush, model, say],
+  );
   const estimate = useCallback(async () => {
-    await flush();
-    if (!model || estimating !== null) return;
-    setMessage(null);
-    setEstimating(model.name);
-    try {
-      apply(await call<Answer>('estimate', { id: model.id }), false);
-      setScreen('results');
-    } catch (e) {
-      say((e as Error).message, true);
-    } finally {
-      setEstimating(null);
-    }
-  }, [apply, estimating, flush, model, say]);
+    if (await work('estimate', `Estimating ${model?.name}`)) setScreen('results');
+  }, [model?.name, work]);
+  const testInvariance = useCallback(() => work('test_invariance', `Testing invariance of ${model?.name}`), [model?.name, work]);
 
-  const api = useMemo<AppApi | null>(() => (state && model ? { state, model, act, draft, type, say, choose, go: setScreen, ask, askText, askPath, openExample: chooseExample } : null), [state, model, act, draft, type, say, choose, ask, askText, askPath, chooseExample]);
+  const api = useMemo<AppApi | null>(() => (state && model ? { state, model, act, draft, type, say, testInvariance, choose, go: setScreen, ask, askText, askPath, openExample: chooseExample } : null), [state, model, act, draft, type, say, testInvariance, choose, ask, askText, askPath, chooseExample]);
 
   // ---------------------------------------------------------------- keys
 
@@ -331,7 +339,7 @@ export function App() {
             </>
           )}
         </div>
-        {estimating !== null && <Progress name={estimating} />}
+        {estimating !== null && <Progress title={estimating} />}
         {lost.length > 0 && !question && <RecoveryDialog copies={lost} onDone={(rest) => setLost(rest)} />}
         {example && <ExampleDialog first={example.id} onOpen={openExample} onClose={() => setExample(null)} />}
         {question && <QuestionDialog q={question} />}

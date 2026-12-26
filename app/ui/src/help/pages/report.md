@@ -18,6 +18,8 @@ It is put together from the numbers by a fixed template. It doesn't know your qu
 - χ² with its df and *p*, CFI, RMSEA with its interval, and SRMR
 - The loadings and the reliability of the latent variables
 - The paths with standard errors or intervals, and not only the significant ones
+- For ordinal items: that WLSMV was used, and how many answers they had
+- For groups: the size of each, the table of invariance steps, and everything you let differ
 - The interval of each indirect effect, how it was made, and the seed
 - Every model you compared, and every change made after seeing the results
 

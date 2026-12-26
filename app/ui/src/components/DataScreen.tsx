@@ -7,9 +7,9 @@ import { DATA, TEXT_FILE, pickToOpen } from '../files';
 import { bare, count, num, plural, series } from '../format';
 import type { DataInfo, Screening } from '../types';
 import { Icon } from './Icon';
-import { ImportDialog, MatrixDialog, MissingDialog, SheetDialog } from './DataDialogs';
+import { ImportDialog, looksOrdinal, MatrixDialog, MissingDialog, OrdinalDialog, SheetDialog } from './DataDialogs';
 
-type Dialog = { kind: 'matrix' } | { kind: 'sheets'; path: string; sheets: string[] } | { kind: 'import'; path: string } | { kind: 'missing' } | null;
+type Dialog = { kind: 'matrix' } | { kind: 'sheets'; path: string; sheets: string[] } | { kind: 'import'; path: string } | { kind: 'missing' } | { kind: 'ordinal' } | null;
 
 // The file last opened, for reading it again another way. A path isn't kept in the project, which may move.
 let lastPath: string | null = null;
@@ -63,7 +63,7 @@ export function DataScreen() {
             {d.kind === 'cases' ? <Grid key={`${d.source}-${d.sheet}`} data={d} /> : <MatrixView data={d} />}
           </section>
           <aside className="card pad scroll" aria-label="Data check">
-            {d.kind === 'cases' ? <DataCheck data={d} onMissing={() => set({ kind: 'missing' })} onReread={lastPath && TEXT_FILE.test(lastPath) && lastPath.endsWith(d.source) ? () => set({ kind: 'import', path: lastPath! }) : undefined} /> : <MatrixCheck data={d} />}
+            {d.kind === 'cases' ? <DataCheck data={d} onMissing={() => set({ kind: 'missing' })} onOrdinal={() => set({ kind: 'ordinal' })} onReread={lastPath && TEXT_FILE.test(lastPath) && lastPath.endsWith(d.source) ? () => set({ kind: 'import', path: lastPath! }) : undefined} /> : <MatrixCheck data={d} />}
           </aside>
         </main>
       )}
@@ -71,6 +71,7 @@ export function DataScreen() {
       {dialog?.kind === 'sheets' && <SheetDialog {...dialog} onClose={() => set(null)} />}
       {dialog?.kind === 'import' && <ImportDialog path={dialog.path} onClose={() => set(null)} />}
       {dialog?.kind === 'missing' && d && <MissingDialog data={d} onClose={() => set(null)} />}
+      {dialog?.kind === 'ordinal' && d && <OrdinalDialog data={d} onClose={() => set(null)} />}
     </>
   );
 }
@@ -118,6 +119,7 @@ function Grid({ data }: { data: DataInfo }) {
             {data.variables.map((v) => (
               <th key={v.name} scope="col" className={v.numeric ? 'n' : ''} title={v.label || undefined}>
                 {v.name}
+                {v.ordinal && <small>ordinal</small>}
               </th>
             ))}
           </tr>
@@ -209,7 +211,7 @@ function Point({ ok, children }: { ok: boolean; children: React.ReactNode }) {
 
 const LIMIT = 60;
 
-function DataCheck({ data, onMissing, onReread }: { data: DataInfo; onMissing: () => void; onReread?: () => void }) {
+function DataCheck({ data, onMissing, onOrdinal, onReread }: { data: DataInfo; onMissing: () => void; onOrdinal: () => void; onReread?: () => void }) {
   const { model } = useApp();
   // A column that numbers the cases says nothing about them.
   const numeric = useMemo(() => data.variables.filter((v) => v.numeric && !/(^|[_.])id$/i.test(v.name)).map((v) => v.name), [data.variables]);
@@ -237,6 +239,8 @@ function DataCheck({ data, onMissing, onReread }: { data: DataInfo; onMissing: (
   const gone = v.filter((x) => x.missing);
   const odd = v.filter((x) => x.non_normal && !x.near_constant);
   const flat = v.filter((x) => x.near_constant);
+  const marked = data.variables.filter((x) => x.ordinal);
+  const likely = data.variables.filter((x) => looksOrdinal(x) && !x.ordinal && !/(^|[_.])id$/i.test(x.name));
   const jointly = result?.mardia && result.mardia.kurtosis_p < 0.05;
   return (
     <>
@@ -291,9 +295,11 @@ function DataCheck({ data, onMissing, onReread }: { data: DataInfo; onMissing: (
             ) : (
               <Point ok>No missing values</Point>
             )}
-            {odd.length ? <Point ok={false}>{series(odd.map((x) => x.name))} {odd.length === 1 ? 'is' : 'are'} far from normal. Robust estimation (MLR) is the safer choice.</Point> : <Point ok>Skew and kurtosis are small for every variable</Point>}
+            {odd.length ? <Point ok={false}>{series(odd.map((x) => x.name))} {odd.length === 1 ? 'is' : 'are'} far from normal. Robust estimation (MLR) is the safer choice{odd.some((x) => marked.some((m) => m.name === x.name)) ? ', or WLSMV for ordinal ones' : ''}.</Point> : <Point ok>Skew and kurtosis are small for every variable</Point>}
             {!odd.length && jointly && <Point ok={false}>Taken together the variables depart from multivariate normality (Mardia’s kurtosis, z = {num(result.mardia!.kurtosis_z)}). Robust estimation (MLR) allows for that.</Point>}
             {flat.length ? <Point ok={false}>{series(flat.map((x) => x.name))} hardly {flat.length === 1 ? 'varies' : 'vary'}, so {flat.length === 1 ? 'it' : 'they'} can’t be modeled.</Point> : <Point ok>Every variable varies enough to use</Point>}
+            {marked.length > 0 && <Point ok>{marked.length > 6 ? `${marked.length} variables are` : `${series(marked.map((x) => x.name))} ${marked.length === 1 ? 'is' : 'are'}`} marked as ordinal</Point>}
+            {!marked.length && likely.length > 0 && <Point ok={false}>{likely.length > 6 ? `${likely.length} variables take` : `${series(likely.map((x) => x.name))} ${likely.length === 1 ? 'takes' : 'take'}`} only 3 to 7 whole values. If those are ordered answers, mark them as ordinal.</Point>}
             {result.outliers.length > 0 && (
               <Point ok={false}>
                 {plural(result.outliers.length, 'unusual case')}, far from the others on these variables together: {result.outliers.slice(0, 8).map((o) => `row ${count(o.row)} (p ${o.p < 0.001 ? '< .001' : `= ${bare(o.p)}`})`).join(', ')}
@@ -307,6 +313,9 @@ function DataCheck({ data, onMissing, onReread }: { data: DataInfo; onMissing: (
       <div className="row">
         <button type="button" className="btn" onClick={onMissing}>
           Missing-value codes…
+        </button>
+        <button type="button" className="btn" onClick={onOrdinal}>
+          Ordinal variables…
         </button>
         {onReread && (
           <button type="button" className="btn" onClick={onReread}>

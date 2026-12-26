@@ -66,6 +66,11 @@ impl Edge {
             EdgeKind::Covariance => format!("{} ~~ {}", self.from, self.to),
         }
     }
+
+    /// Whether this is a covariance fixed at 0. A figure shows it as any reader expects: by drawing no arrow.
+    pub fn absent(&self) -> bool {
+        self.kind == EdgeKind::Covariance && self.modifier.as_deref().is_some_and(|m| m.trim().parse() == Ok(0.0))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -230,8 +235,22 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
             width + 30.0
         }
         let mut x = 40.0;
+        let mut below: Vec<(f64, f64, &String)> = Vec::new();
         for n in &structural {
-            x += place(d, n, x, 70.0, &mut pos, 0, (obs_w, lat_w));
+            // A factor whose items all belong to an earlier one (a bifactor model) goes under them.
+            let at: Vec<[f64; 2]> = indicators_of(d, n).iter().map_while(|i| pos.get(i).copied()).collect();
+            if !at.is_empty() && at.len() == indicators_of(d, n).len() {
+                below.push((at.iter().map(|p| p[0]).sum::<f64>() / at.len() as f64, at.iter().map(|p| p[1]).fold(f64::MIN, f64::max) + 160.0, n));
+            } else {
+                x += place(d, n, x, 70.0, &mut pos, 0, (obs_w, lat_w));
+            }
+        }
+        below.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut least = f64::MIN;
+        for (x, y, n) in below {
+            let x = x.max(least);
+            pos.insert(n.clone(), [x, y]);
+            least = x + lat_w + 20.0;
         }
     } else {
         // The first and last columns stack their factors with the indicators on the outer side; factors in middle
@@ -334,7 +353,7 @@ pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String 
     }
     // Covariance curves bow outward: take in their apexes (and room for their labels).
     let (nx0, ny0, nx1, ny1) = (x0, y0, x1, y1);
-    for e in d.edges.iter().filter(|e| e.kind == EdgeKind::Covariance) {
+    for e in d.edges.iter().filter(|e| e.kind == EdgeKind::Covariance && !e.absent()) {
         let (Some(a), Some(b)) = (d.nodes.iter().find(|n| n.name == e.from), d.nodes.iter().find(|n| n.name == e.to)) else { continue };
         let (mx, my) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
         let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -356,7 +375,7 @@ pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String 
         esc(alt)
     );
     let node = |name: &str| d.nodes.iter().find(|n| n.name == name);
-    for e in &d.edges {
+    for e in d.edges.iter().filter(|e| !e.absent()) {
         let (Some(a), Some(b)) = (node(&e.from), node(&e.to)) else { continue };
         let key = e.param();
         let label = labels.get(&key).cloned().unwrap_or_default();
@@ -429,9 +448,13 @@ pub fn alt_text(d: &Diagram, labels: &BTreeMap<String, String>, what: &str) -> S
     if !reg.is_empty() {
         parts.push(format!("Paths: {}.", reg.join("; ")));
     }
-    let cov: Vec<String> = d.edges.iter().filter(|e| e.kind == EdgeKind::Covariance).map(|e| format!("{} with {}{}", e.from, e.to, lab(e))).collect();
+    let cov: Vec<String> = d.edges.iter().filter(|e| e.kind == EdgeKind::Covariance && !e.absent()).map(|e| format!("{} with {}{}", e.from, e.to, lab(e))).collect();
     if !cov.is_empty() {
         parts.push(format!("Covariances: {}.", cov.join("; ")));
+    }
+    let apart: Vec<String> = d.edges.iter().filter(|e| e.absent()).map(|e| format!("{} with {}", e.from, e.to)).collect();
+    if !apart.is_empty() {
+        parts.push(format!("Covariances held at 0: {}.", apart.join("; ")));
     }
     if !labels.is_empty() {
         parts.push("Values are standardized estimates.".into());
@@ -452,6 +475,18 @@ burn ~ wload").unwrap();
         let levels: Vec<Option<&str>> = d.edges.iter().map(|e| e.level.as_deref()).collect();
         assert_eq!(levels, [Some("within"), Some("between")]);
         assert!(structure("y ~ x").unwrap().edges[0].level.is_none());
+    }
+
+    #[test]
+    fn a_bifactor_model_has_its_narrow_factors_under_the_items() {
+        let mut d = structure("g =~ a1 + a2 + a3 + b1 + b2 + b3\na =~ a1 + a2 + a3\nb =~ b1 + b2 + b3\ng ~~ 0*a\ng ~~ 0*b\na ~~ 0*b\na1 ~~ b1").unwrap();
+        layout(&mut d, &BTreeMap::new());
+        let at = |n: &str| d.nodes.iter().find(|x| x.name == n).map(|x| (x.x, x.y)).unwrap();
+        assert!(at("g").1 < at("a2").1 && at("a2").1 < at("a").1);
+        assert_eq!((at("a").0, at("b").0), (at("a2").0, at("b2").0));
+        let s = svg(&d, &BTreeMap::new(), "");
+        assert!(s.contains("a1 ~~ b1") && !s.contains("g ~~ a"));
+        assert!(alt_text(&d, &BTreeMap::new(), "model").contains("Covariances held at 0: g with a; g with b; a with b."));
     }
 
     #[test]

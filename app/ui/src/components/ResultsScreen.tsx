@@ -8,11 +8,12 @@ import { copyRich, pickToSave } from '../files';
 import { bare, italics, num, pText } from '../format';
 import type { Diagnostic, Result, ResultTable, Shown } from '../types';
 import { Icon } from './Icon';
+import { InvarianceSection } from './InvarianceSection';
 import { ModelList } from './ModelList';
 import { Modal } from './Modal';
 import { ReportSection } from './ReportSection';
 
-type Section = 'summary' | 'fit' | 'estimates' | 'effects' | 'reliability' | 'residuals' | 'modindices' | 'matrices' | 'compare' | 'report';
+type Section = 'summary' | 'fit' | 'estimates' | 'effects' | 'reliability' | 'residuals' | 'modindices' | 'matrices' | 'invariance' | 'compare' | 'report';
 
 const SECTIONS: { id: Section; label: string; help: string }[] = [
   { id: 'summary', label: 'Summary', help: 'fit' },
@@ -23,11 +24,12 @@ const SECTIONS: { id: Section; label: string; help: string }[] = [
   { id: 'residuals', label: 'Residuals', help: 'misfit' },
   { id: 'modindices', label: 'Modification indices', help: 'misfit' },
   { id: 'matrices', label: 'Covariance matrices', help: 'estimates' },
+  { id: 'invariance', label: 'Invariance', help: 'groups' },
   { id: 'compare', label: 'Compare models', help: 'comparing' },
   { id: 'report', label: 'Report', help: 'report' },
 ];
 
-/** Where each table is shown. One that isn't listed goes with the estimates. */
+/** Where each table is shown. A model of several groups has some tables for each, as residual.1 and residual.2. One that isn't listed goes with the estimates. */
 const PLACE: Record<string, Section> = {
   fit: 'fit',
   effects: 'effects',
@@ -35,6 +37,7 @@ const PLACE: Record<string, Section> = {
   montecarlo: 'effects',
   reliability: 'reliability',
   htmt: 'reliability',
+  general: 'reliability',
   residual: 'residuals',
   residual_cor: 'residuals',
   residual_z: 'residuals',
@@ -42,7 +45,7 @@ const PLACE: Record<string, Section> = {
   observed: 'matrices',
   implied: 'matrices',
 };
-export const sectionOf = (t: ResultTable): Section => PLACE[t.id] ?? 'estimates';
+export const sectionOf = (t: ResultTable): Section => PLACE[t.id.replace(/\.\d+$/, '')] ?? 'estimates';
 
 let lastSection: Section = 'summary';
 
@@ -52,12 +55,13 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   lastSection = section;
   const [result, setResult] = useState<Result | null>(null);
   const [raw, setRaw] = useState(false);
+  const [group, setGroup] = useState(0);
   const [exporting, setExporting] = useState(false);
   const status = state.models.find((m) => m.id === model.id)?.status ?? 'none';
   const load = useCallback(() => {
     if (status === 'none') return setResult(null);
-    call<Result>('result', { id: model.id, unstandardized: raw }).then(setResult, (e: Error) => say(e.message, true));
-  }, [model.id, status, raw, say]);
+    call<Result>('result', { id: model.id, unstandardized: raw, group }).then(setResult, (e: Error) => say(e.message, true));
+  }, [model.id, status, raw, group, say]);
   // Loaded again whenever the model or its results change; the diagram follows the variables' places.
   useEffect(load, [load, model]);
 
@@ -76,7 +80,7 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
     const path = await pickToSave([{ name, extensions: [ext] }], 'Export the diagram', `${state.name} ${model.name}`, askPath);
     if (!path) return;
     try {
-      const done = await call<{ path: string }>('export_diagram', { id: model.id, path, unstandardized });
+      const done = await call<{ path: string }>('export_diagram', { id: model.id, path, unstandardized, group: r?.groups[group] ? group : 0 });
       setExporting(false);
       say(`Saved ${done.path}`);
     } catch (e) {
@@ -86,12 +90,13 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   const failed = r?.bundle.status.state === 'failed' ? r.bundle.status.reason : null;
   const here = r?.bundle.tables.filter((t) => sectionOf(t) === section) ?? [];
   const slot = document.getElementById('topactions');
-  const main = ['regressions', 'effects', 'reliability', 'loadings'].flatMap((id) => r?.bundle.tables.filter((t) => t.id === id) ?? []);
+  const main = ['regressions', 'effects', 'general', 'reliability', 'loadings'].flatMap((id) => r?.bundle.tables.filter((t) => t.id === id) ?? []);
 
   return (
     <main className="body results" data-help={SECTIONS.find((s) => s.id === section)!.help}>
       {slot &&
         r &&
+        section !== 'invariance' &&
         createPortal(
           <>
             <button type="button" className="btn" onClick={() => setExporting(true)}>
@@ -118,6 +123,10 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
         <section className="card pad scroll wide">
           <Compare />
         </section>
+      ) : section === 'invariance' ? (
+        <section className="card pad scroll wide">
+          <InvarianceSection key={model.id} onModel={() => ((lastSection = 'summary'), go('model'))} />
+        </section>
       ) : !r ? (
         <section className="card blank wide">
           <h1>{model.name} has not been estimated yet</h1>
@@ -142,7 +151,7 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
               </button>
             </div>
           )}
-          {section === 'summary' && !failed && <Summary r={r} raw={raw} onRaw={setRaw} onCopy={copy} main={main} />}
+          {section === 'summary' && !failed && <Summary r={r} raw={raw} onRaw={setRaw} group={r.groups[group] ? group : 0} onGroup={setGroup} onCopy={copy} main={main} />}
           {section === 'report' && <ReportSection result={r} />}
           {(section !== 'summary' || failed) && section !== 'report' && (
             <div className="card pad scroll">
@@ -198,13 +207,19 @@ const number = (b: Shown, ...keys: string[]) => {
   return null;
 };
 
-function Summary({ r, raw, onRaw, onCopy, main }: { r: Result; raw: boolean; onRaw: (v: boolean) => void; onCopy: (t: ResultTable[], paragraph?: boolean) => void; main: ResultTable[] }) {
+// The robust measures where there are any, or else the scaled ones, or else the plain ones.
+const CFI = ['fit.cfi.robust', 'fit.cfi.scaled', 'fit.cfi'];
+const RMSEA = ['fit.rmsea.robust', 'fit.rmsea.scaled', 'fit.rmsea'];
+const LOWER = ['fit.rmsea.ci.lower.robust', 'fit.rmsea.ci.lower.scaled', 'fit.rmsea.lower'];
+const UPPER = ['fit.rmsea.ci.upper.robust', 'fit.rmsea.ci.upper.scaled', 'fit.rmsea.upper'];
+
+function Summary({ r, raw, onRaw, group, onGroup, onCopy, main }: { r: Result; raw: boolean; onRaw: (v: boolean) => void; group: number; onGroup: (g: number) => void; onCopy: (t: ResultTable[], paragraph?: boolean) => void; main: ResultTable[] }) {
   const { model, go } = useApp();
   const b = r.bundle;
   const f = (...k: string[]) => number(b, ...k);
   const df = f('fit.df');
-  const lower = f('fit.rmsea.ci.lower.robust', 'fit.rmsea.lower');
-  const upper = f('fit.rmsea.ci.upper.robust', 'fit.rmsea.upper');
+  const lower = f(...LOWER);
+  const upper = f(...UPPER);
   return (
     <>
       <div className="card pad scroll">
@@ -213,8 +228,8 @@ function Summary({ r, raw, onRaw, onCopy, main }: { r: Result; raw: boolean; onR
         ) : (
           <dl className="tiles">
             <Tile name={`χ² (${df})`} value={`${num(f('fit.chisq.scaled', 'fit.chisq'))}, ${pText(f('fit.pvalue.scaled', 'fit.pvalue'))}`} note={NOTES.chisq} />
-            <Tile name="CFI" value={bare(f('fit.cfi.robust', 'fit.cfi'))} note={NOTES.cfi} />
-            <Tile name="RMSEA [90% CI]" value={`${bare(f('fit.rmsea.robust', 'fit.rmsea'))} [${bare(lower)}, ${bare(upper)}]`} note={NOTES.rmsea} />
+            <Tile name="CFI" value={bare(f(...CFI))} note={NOTES.cfi} />
+            <Tile name="RMSEA [90% CI]" value={`${bare(f(...RMSEA))} [${bare(lower)}, ${bare(upper)}]`} note={NOTES.rmsea} />
             <Tile name="SRMR" value={bare(f('fit.srmr'))} note={NOTES.srmr} />
           </dl>
         )}
@@ -229,6 +244,18 @@ function Summary({ r, raw, onRaw, onCopy, main }: { r: Result; raw: boolean; onR
               <option value="raw">Unstandardized estimates</option>
             </select>
           </label>
+          {r.groups.length > 0 && (
+            <label className="field inline">
+              Group
+              <select className="input" value={group} onChange={(e) => onGroup(Number(e.target.value))}>
+                {r.groups.map((g, k) => (
+                  <option key={g} value={k}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button type="button" className="linklike" onClick={() => go('model')}>
             Move things in {model.name}
           </button>
@@ -257,7 +284,7 @@ function Summary({ r, raw, onRaw, onCopy, main }: { r: Result; raw: boolean; onR
 
 const WORDS: Record<Diagnostic['state'], string> = { no_concern_detected: 'No concern detected', review_needed: 'Review needed', unsupported_condition: 'Unsupported condition', not_assessed: 'Not assessed' };
 
-function Checks({ items, all }: { items: Diagnostic[]; all?: boolean }) {
+export function Checks({ items, all }: { items: Diagnostic[]; all?: boolean }) {
   const shown = items.filter((d) => all || d.state !== 'no_concern_detected');
   if (!shown.length) return null;
   return (
@@ -274,12 +301,12 @@ function Checks({ items, all }: { items: Diagnostic[]; all?: boolean }) {
   );
 }
 
-const SHORT = ['Parameter', 'Path', 'Effect', 'Estimate', 'SE', 'p', 'Standardized', 'Factor', 'AVE'];
+const SHORT = ['Parameter', 'Group', 'Score', 'ω (all factors)', 'ω hierarchical (general)', 'Path', 'Effect', 'Estimate', 'SE', 'p', 'Standardized', 'Factor', 'AVE'];
 
 export function Tabled({ t, brief, onCopy, children }: { t: ResultTable; brief?: boolean; onCopy?: () => void; children?: ReactNode }) {
   // Beside the diagram there is room for the main columns only; the section of the table has them all.
   const cols = t.columns.map((_, k) => k).filter((k) => !brief || SHORT.includes(t.columns[k]) || t.columns[k].startsWith('Composite reliability'));
-  const words = (k: number) => k === 0 || t.columns[k] === 'Effect';
+  const words = (k: number) => k === 0 || t.columns[k] === 'Effect' || t.columns[k] === 'Group';
   return (
     <figure className={`tabled${brief ? ' brief' : ''}`}>
       <div className="row spread">
@@ -345,12 +372,13 @@ function FitNotes({ b }: { b: Shown }) {
   const f = (...k: string[]) => number(b, ...k);
   const rows: [string, string, string][] = [
     ['χ²', `${num(f('fit.chisq.scaled', 'fit.chisq'))}, df = ${f('fit.df')}, ${pText(f('fit.pvalue.scaled', 'fit.pvalue'))}`, NOTES.chisq],
-    ['CFI', bare(f('fit.cfi.robust', 'fit.cfi')), NOTES.cfi],
-    ['TLI', bare(f('fit.tli.robust', 'fit.tli')), NOTES.tli],
-    ['RMSEA', `${bare(f('fit.rmsea.robust', 'fit.rmsea'))}, 90% CI [${bare(f('fit.rmsea.ci.lower.robust', 'fit.rmsea.lower'))}, ${bare(f('fit.rmsea.ci.upper.robust', 'fit.rmsea.upper'))}]`, NOTES.rmsea],
+    ['CFI', bare(f(...CFI)), NOTES.cfi],
+    ['TLI', bare(f('fit.tli.robust', 'fit.tli.scaled', 'fit.tli')), NOTES.tli],
+    ['RMSEA', `${bare(f(...RMSEA))}, 90% CI [${bare(f(...LOWER))}, ${bare(f(...UPPER))}]`, NOTES.rmsea],
     ['SRMR', bare(f('fit.srmr')), NOTES.srmr],
-    ['AIC, BIC', `${num(f('fit.aic'), 1)}, ${num(f('fit.bic'), 1)}`, NOTES.ic],
   ];
+  // Least squares has no likelihood.
+  if (f('fit.aic') !== null) rows.push(['AIC, BIC', `${num(f('fit.aic'), 1)}, ${num(f('fit.bic'), 1)}`, NOTES.ic]);
   return (
     <>
       <h2>Reading the fit</h2>
@@ -384,7 +412,8 @@ function TryChange({ t }: { t: ResultTable }) {
   const { act, model, go, say } = useApp();
   const [which, setWhich] = useState(t.rows[0]?.[0] ?? '');
   const go1 = async () => {
-    const m = /^(\S+) (=~|~~|~) (\S+)$/.exec(which);
+    // In a model of several groups each suggestion is for one group, but a path is added to all of them.
+    const m = /^(?:\[.*\] )?(\S+) (=~|~~|~) (\S+)$/.exec(which);
     if (!m) return say('That change has to be made in the syntax.', true);
     const [, l, op, r] = m;
     const edit = op === '=~' ? { from: l, to: r, kind: 'loading' } : op === '~~' ? { from: l, to: r, kind: 'covariance' } : { from: r, to: l, kind: 'regression' };

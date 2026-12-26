@@ -12,6 +12,7 @@ const PARTS = [
   { id: 'estimates', label: 'Estimates' },
   { id: 'effects', label: 'Effects' },
   { id: 'reliability', label: 'Reliability' },
+  { id: 'invariance', label: 'Measurement invariance, where it was tested' },
   { id: 'residuals', label: 'Residuals' },
   { id: 'modindices', label: 'Modification indices' },
   { id: 'matrices', label: 'Covariance matrices' },
@@ -22,7 +23,7 @@ const PARTS = [
 /** A Word document of the parts and models that are chosen. */
 export function ReportSection({ result }: { result: Result }) {
   const { state, model, say, askPath } = useApp();
-  const [parts, setParts] = useState(['paragraph', 'diagram', 'fit', 'estimates', 'effects', 'reliability', 'checks', 'method']);
+  const [parts, setParts] = useState(['paragraph', 'diagram', 'fit', 'estimates', 'effects', 'reliability', 'invariance', 'checks', 'method']);
   const ready = state.models.filter((m) => m.status !== 'none');
   const [ids, setIds] = useState([model.id]);
   const chosen = ready.filter((m) => ids.includes(m.id));
@@ -37,7 +38,7 @@ export function ReportSection({ result }: { result: Result }) {
       const tables = [...new Set(all.flatMap((r) => r.bundle.tables.filter((t) => parts.includes(sectionOf(t))).map((t) => t.id)))];
       const has = (p: string) => parts.includes(p);
       const date = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-      const done = await call<{ path: string }>('export_report', { path, ids: chosen.map((m) => m.id), tables, paragraph: has('paragraph'), diagram: has('diagram'), checks: has('checks'), method: has('method'), compare: compare && chosen.length > 1, date });
+      const done = await call<{ path: string }>('export_report', { path, ids: chosen.map((m) => m.id), tables, paragraph: has('paragraph'), diagram: has('diagram'), checks: has('checks'), method: has('method'), invariance: has('invariance') ? ['invariance', 'latent_means', ...(has('paragraph') ? ['paragraph'] : [])] : [], compare: compare && chosen.length > 1, date });
       say(`Saved ${done.path}`);
     } catch (e) {
       say((e as Error).message, true);

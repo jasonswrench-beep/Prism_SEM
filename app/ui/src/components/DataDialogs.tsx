@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../context';
 import { call } from '../bridge';
-import type { DataInfo } from '../types';
+import { plural } from '../format';
+import type { DataInfo, VariableInfo } from '../types';
 import { Modal } from './Modal';
 
 function Buttons({ onClose, action, onDo, disabled }: { onClose: () => void; action: string; onDo: () => void; disabled?: boolean }) {
@@ -175,6 +176,57 @@ export function ImportDialog({ path, onClose }: { path: string; onClose: () => v
             </tbody>
           </table>
         </div>
+      )}
+    </Modal>
+  );
+}
+
+/** Whether a variable could be ordinal: numbers with a few different values. */
+export const canBeOrdinal = (v: VariableInfo) => v.numeric && v.categories !== null;
+/** Whether it looks it: whole numbers with 3 to 7 values, as answers to a questionnaire have. */
+export const looksOrdinal = (v: VariableInfo) => canBeOrdinal(v) && v.whole && v.categories! > 2 && v.categories! < 8;
+
+export function OrdinalDialog({ data, onClose }: { data: DataInfo; onClose: () => void }) {
+  const { act, say } = useApp();
+  const list = data.variables.filter(canBeOrdinal);
+  const [on, setOn] = useState(list.filter((v) => v.ordinal).map((v) => v.name));
+  const likely = list.filter(looksOrdinal).map((v) => v.name);
+  const use = async () => {
+    if (await act('set_ordinal', { variables: on })) {
+      say(on.length ? `Marked ${plural(on.length, 'variable')} as ordinal.` : 'No variable is marked as ordinal.');
+      onClose();
+    }
+  };
+  return (
+    <Modal title="Ordinal variables" onClose={onClose} width={560} footer={<Buttons onClose={onClose} action="Mark these" onDo={use} />}>
+      <p>An ordinal variable has a few ordered answers, such as “disagree”, “neutral” and “agree”. Tick the ones that are, and choose WLSMV under Method to model them as such.</p>
+      {list.length ? (
+        <>
+          <fieldset className="choices ticks">
+            <legend>Variables with 2 to 20 different values</legend>
+            {list.map((v, k) => (
+              <label key={v.name} className="tick">
+                <input type="checkbox" data-autofocus={k === 0 || undefined} checked={on.includes(v.name)} onChange={() => setOn(on.includes(v.name) ? on.filter((x) => x !== v.name) : [...on, v.name])} />
+                <span>
+                  {v.name} <span className="muted">({v.categories} values)</span>
+                  {v.label && <span className="hint">{v.label}</span>}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <div className="row">
+            {likely.length > 0 && (
+              <button type="button" className="btn" onClick={() => setOn([...new Set([...on, ...likely])])}>
+                Tick all with 3 to 7 whole values
+              </button>
+            )}
+            <button type="button" className="btn" disabled={!on.length} onClick={() => setOn([])}>
+              Clear
+            </button>
+          </div>
+        </>
+      ) : (
+        <p className="note">No variable in these data has 2 to 20 different values.</p>
       )}
     </Modal>
   );

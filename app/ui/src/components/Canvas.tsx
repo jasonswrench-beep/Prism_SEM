@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context';
-import { bounds, edgeLabel, inWords, paramName, route, sameEdge, size, type DEdge, type DNode, type NodeKind } from '../diagram';
+import { bounds, edgeLabel, inWords, isAbsent, paramName, route, sameEdge, size, type DEdge, type DNode, type NodeKind } from '../diagram';
 import { Modal } from './Modal';
 import type { Selection } from './SelectedPanel';
 
@@ -44,6 +44,10 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
 
   const nodes = useMemo(() => model.diagram.nodes.map((n) => (moved[n.name] ? { ...n, x: moved[n.name][0], y: moved[n.name][1] } : n)), [model.diagram.nodes, moved]);
   const edges = model.diagram.edges;
+  // A covariance fixed at 0 is shown the way figures show it, by no arrow, except while it is the one selected.
+  const isOn = (e: DEdge) => !!selected && 'edge' in selected && sameEdge(selected.edge, e);
+  const drawn = edges.filter((e) => !isAbsent(e) || isOn(e));
+  const absent = edges.length - drawn.length;
   const node = (name: string) => nodes.find((n) => n.name === name);
   useEffect(() => {
     if (!drag.current) setMoved({});
@@ -62,7 +66,7 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
   const box = useMemo(() => bounds(nodes), [nodes]);
   const paperNow = useMemo(() => {
     // Curves of covariances reach outside the variables.
-    const reach = [...edges.filter((e) => e.kind === 'covariance'), ...assumed.map(([from, to]) => ({ from, to, kind: 'covariance' as const }))].map((e) => {
+    const reach = [...drawn.filter((e) => e.kind === 'covariance'), ...assumed.map(([from, to]) => ({ from, to, kind: 'covariance' as const }))].map((e) => {
       const a = nodes.find((n) => n.name === e.from);
       const b = nodes.find((n) => n.name === e.to);
       return a && b ? route(a, b, 'covariance', box) : null;
@@ -72,7 +76,7 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
     const x0 = Math.min(box.x0, ...xs) - MARGIN;
     const y0 = Math.min(box.y0, ...ys) - MARGIN;
     return { x: x0, y: y0, w: Math.max(box.x1, ...xs) + MARGIN - x0, h: Math.max(box.y1, ...ys) + MARGIN - y0 };
-  }, [nodes, edges, assumed, box]);
+  }, [nodes, edges, selected, assumed, box]);
   // The view stays as it is while everything drawn is inside it, so that nothing jumps when a variable is added or moved.
   const [refit, setRefit] = useState(0);
   const view = useRef<{ key: string; scale: number; x: number; y: number; w: number; h: number } | null>(null);
@@ -191,11 +195,11 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
               </path>
             );
           })}
-          {edges.map((e) => {
+          {drawn.map((e) => {
             const a = node(e.from);
             const b = node(e.to);
             if (!a || !b) return null;
-            return <Arrow key={paramName(e)} e={e} a={a} b={b} box={box} label={edgeLabel(e, edges, model.options.std_lv)} on={!!selected && 'edge' in selected && sameEdge(selected.edge, e)} onSelect={() => onSelect({ edge: e })} onRemove={() => onRemove({ edge: e })} />;
+            return <Arrow key={paramName(e)} e={e} a={a} b={b} box={box} label={edgeLabel(e, edges, model.options.std_lv)} on={isOn(e)} onSelect={() => onSelect({ edge: e })} onRemove={() => onRemove({ edge: e })} />;
           })}
           {nodes.map((n) => {
             const s = size(n);
@@ -240,7 +244,7 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
         )}
       </div>
       <div className="canvasfoot">
-        <span aria-live="polite">{start ? `From ${start}: now choose the other end.` : hint}</span>
+        <span aria-live="polite">{start ? `From ${start}: now choose the other end.` : absent ? `${absent === 1 ? 'One covariance is' : `${absent} covariances are`} fixed at 0 and not drawn. See List of paths.` : hint}</span>
         <span className="space" />
         <button type="button" className="btn" onClick={async () => (await act('auto_layout', { id: model.id }), setRefit((k) => k + 1))} disabled={!nodes.length}>
           Arrange

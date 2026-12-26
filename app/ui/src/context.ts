@@ -17,6 +17,8 @@ export interface AppApi {
   type: (text: string) => void;
   /** Shows a message at the foot of the window and reads it to screen readers. */
   say: (text: string, bad?: boolean) => void;
+  /** Tests the invariance of the current model across its groups. False when it could not be done. */
+  testInvariance: () => Promise<boolean>;
   choose: (id: number) => void;
   go: (s: Screen) => void;
   ask: (title: string, text: string, answers: { id: string; label: string }[]) => Promise<string | null>;

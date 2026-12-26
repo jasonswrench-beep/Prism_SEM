@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boundary, edgeLabel, inferKind, readModifier, route, setsScale, writeModifier, type DEdge, type DNode } from './diagram';
+import { boundary, edgeLabel, inferKind, isAbsent, readModifier, route, setsScale, writeModifier, type DEdge, type DNode } from './diagram';
 
 const node = (name: string, kind: DNode['kind'], x = 0, y = 0): DNode => ({ name, kind, x, y });
 
@@ -23,6 +23,11 @@ test('the first loading of each factor sets its scale', () => {
   assert.deepEqual(edges.map((e) => setsScale(e, edges, false)), [true, false, false]);
   assert.deepEqual(edges.map((e) => edgeLabel(e, edges, false)), ['1', 'b', '']);
   assert.equal(edgeLabel(edges[0], edges, true), '');
+});
+
+test('only a covariance fixed at 0 is left undrawn', () => {
+  const e = (kind: DEdge['kind'], modifier?: string): DEdge => ({ from: 'a', to: 'b', kind, modifier });
+  assert.deepEqual([e('covariance', '0'), e('covariance', '0.0'), e('covariance'), e('covariance', '0.5'), e('covariance', 'c(0, 0)'), e('regression', '0')].map(isAbsent), [true, true, false, false, false, false]);
 });
 
 test('an arrow means what its ends are', () => {
