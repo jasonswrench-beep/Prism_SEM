@@ -1,9 +1,10 @@
 import { useId, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 
 export function Modal({ title, children, footer, onClose, width = 480 }: { title: string; children: ReactNode; footer: ReactNode; onClose: () => void; width?: number }) {
   const id = useId();
-  return (
+  return createPortal(
     <div className="overlay" onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), onClose())}>
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={id} style={{ width: `min(${width}px,100%)` }}>
         <header>
@@ -15,7 +16,8 @@ export function Modal({ title, children, footer, onClose, width = 480 }: { title
         <div className="dbody">{children}</div>
         <footer>{footer}</footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

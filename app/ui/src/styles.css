@@ -157,7 +157,7 @@ svg.i {
   position: relative;
   margin-left: auto;
 }
-.menubox > button {
+.barbutton {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -166,13 +166,13 @@ svg.i {
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.1);
 }
-.menubox > button:hover {
+.barbutton:hover {
   background: rgba(255, 255, 255, 0.2);
 }
-.menubox > button:focus-visible {
+.barbutton:focus-visible {
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.6);
 }
-.menubox > button svg {
+.barbutton svg {
   width: 14px;
   height: 14px;
 }
@@ -254,6 +254,121 @@ kbd {
   color: var(--muted);
   font-size: 12.5px;
 }
+.work {
+  display: flex;
+  min-height: 0;
+}
+.workarea {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  container: work / inline-size;
+}
+
+/* Help */
+.help {
+  display: flex;
+  flex-direction: column;
+  width: clamp(320px, 30vw, 420px);
+  background: var(--paper);
+  border-left: 1px solid var(--line);
+}
+.helpbar {
+  display: flex;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.helpbar .input {
+  flex: 1;
+  min-width: 0;
+}
+.helpbar .btn {
+  padding: 6px 10px;
+}
+.helptext {
+  overflow: auto;
+  padding: 16px 20px 28px;
+  line-height: 1.55;
+}
+.helptext h2 {
+  font-size: 19px;
+}
+.helptext h2:focus {
+  outline: none;
+  box-shadow: none;
+}
+.helptext h3 {
+  margin: 22px 0 0;
+  font-size: 15px;
+}
+.helptext :is(p, ul, ol, pre, table) {
+  margin: 10px 0 0;
+}
+.helptext :is(ul, ol) {
+  padding-left: 22px;
+}
+.helptext li + li {
+  margin-top: 5px;
+}
+.helptext code,
+.helptext pre {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.helptext code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--wash);
+}
+.helptext pre {
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--wash);
+}
+.helptext table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.helptext :is(th, td) {
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.helptext ul.found {
+  padding: 0;
+  list-style: none;
+}
+.helptext .found li + li {
+  margin-top: 8px;
+}
+.helptext .found p {
+  margin-top: 2px;
+}
+.helptext .next {
+  margin-top: 26px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.helplink,
+.helptext a {
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.helplink {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.examples label {
+  align-items: flex-start;
+}
+
 .body {
   display: grid;
   gap: 12px;
@@ -285,6 +400,12 @@ kbd {
 aside.card > * + *,
 .card.pad > * + * {
   margin-top: 10px;
+}
+[data-help='methods'] > * + * {
+  margin-top: 10px;
+}
+[data-help='methods'] > h2.second {
+  margin-top: 22px;
 }
 aside.card > h2.second {
   margin-top: 22px;
@@ -504,15 +625,14 @@ legend {
 /* Messages and dialogs */
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: 48px;
+  left: 12px;
+  bottom: 40px;
   z-index: 90;
   display: none;
   align-items: center;
   gap: 10px;
   max-width: min(720px, 90vw);
   padding: 9px 10px 9px 16px;
-  transform: translateX(-50%);
   border-radius: 10px;
   background: var(--navy);
   color: #fff;
@@ -1096,7 +1216,7 @@ details p {
   margin-top: 8px;
 }
 
-@media (max-width: 1180px) {
+@container work (max-width: 1180px) {
   .body.model {
     grid-template-columns: 180px minmax(0, 1fr) 260px;
   }
@@ -1108,6 +1228,17 @@ details p {
   .resultbody.two > * {
     flex: none;
     overflow: visible;
+  }
+}
+@container work (max-width: 860px) {
+  .canvasfoot > span:first-child {
+    display: none;
+  }
+  .body.model {
+    grid-template-columns: 150px minmax(0, 1fr) 220px;
+  }
+  .body.results {
+    grid-template-columns: 180px minmax(0, 1fr);
   }
 }
 

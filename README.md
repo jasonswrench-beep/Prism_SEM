@@ -5,7 +5,7 @@
 Draw and test structural equation models.
 
 Prism SEM is being built. This repository holds the engine, which reads data and fits models, and the desktop app around
-it. There is nothing to install yet: help pages, wider testing and a Windows installer come next.
+it. There is nothing to install yet: wider testing and a Windows installer come next.
 
 ## The app
 
@@ -15,6 +15,9 @@ it. There is nothing to install yet: help pages, wider testing and a Windows ins
   leaves the rest of what you typed as it was. A checklist says what is missing before the model can be estimated.
 - **Results**: fit with notes on reading it, the diagram with estimates, effects, reliability, residuals, modification
   indices, comparisons of the models in a project, a results paragraph, and a report for Word.
+- **Help**: twenty pages beside the work, opened with F1 at the one about the current screen. They start with a first
+  model, step by step, and explain how to choose a method and read the results.
+- **Examples**: four projects with data made up for learning.
 
 A project (`.psem`) keeps the data, every model and their results in one file. The app makes no network connections.
 Starting it with the path of a project or data file opens that file, which is how another program can hand it data.
@@ -52,7 +55,9 @@ Rscript make_reference.R
 | --- | --- |
 | `crates/prism-sem-engine` | Reading data, fitting models |
 | `crates/prism-sem-app` | Projects, models, results and exports: everything the window can ask for |
+| `crates/prism-sem-app/teaching` | The example data, and the R script that makes them |
 | `app/ui` | The interface (React) |
+| `app/ui/src/help/pages` | The help pages (Markdown) |
 | `app/src-tauri` | The desktop window (Tauri) |
 
 To try the app in a browser, with Rust and Node installed:

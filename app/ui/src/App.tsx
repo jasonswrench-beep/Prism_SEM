@@ -5,6 +5,7 @@ import logo from './assets/Prism-SEM.svg';
 import { AppContext, type AppApi, type Screen } from './app';
 import { call, inTauri } from './bridge';
 import { DataScreen, useOpenData } from './components/DataScreen';
+import { ExampleDialog } from './components/ExampleDialog';
 import { Icon } from './components/Icon';
 import { QuestionDialog, TextDialog, type Question, type TextQuestion } from './components/Modal';
 import { ModelScreen } from './components/ModelScreen';
@@ -12,6 +13,7 @@ import { Progress } from './components/Progress';
 import { RecoveryDialog, type Lost } from './components/RecoveryDialog';
 import { ResultsScreen } from './components/ResultsScreen';
 import { plural } from './format';
+import { HelpPanel, type Trail } from './help/HelpPanel';
 import { PROJECT, pickToOpen, pickToSave } from './files';
 import type { Answer, ModelView, ProjectState } from './types';
 
@@ -149,6 +151,39 @@ export function App() {
     [act, askPath, mayLeave],
   );
 
+  const [example, setExample] = useState<{ id?: string } | null>(null);
+  const chooseExample = useCallback((id?: string) => setExample({ id }), []);
+  const openExample = useCallback(
+    async (id: string, models: boolean) => {
+      setExample(null);
+      if (!(await mayLeave())) return;
+      const before = current.current;
+      current.current = 0;
+      if (await act('open_example', { id, models })) setScreen(models ? 'model' : 'data');
+      else current.current = before;
+    },
+    [act, mayLeave],
+  );
+
+  // ---------------------------------------------------------------- help
+
+  const [help, setHelp] = useState<{ open: boolean; trail: Trail }>({ open: false, trail: [] });
+  const helped = useRef<HTMLElement | null>(null);
+  /** Opens the page about the place that has the focus, or else about the screen. */
+  const showHelp = useCallback(() => {
+    const focus = document.activeElement as HTMLElement | null;
+    if (focus?.closest('.help')) return;
+    helped.current = focus;
+    const place = focus?.closest<HTMLElement>('[data-help]') ?? document.querySelector<HTMLElement>('main[data-help]');
+    const page = place?.dataset.help ?? 'start';
+    setHelp((h) => ({ open: true, trail: h.trail.at(-1) === page ? [...h.trail] : [...h.trail, page] }));
+  }, []);
+  const closeHelp = useCallback(() => {
+    setHelp((h) => ({ ...h, open: false }));
+    const back = helped.current;
+    (back?.isConnected && back !== document.body ? back : document.getElementById('helpbutton'))?.focus();
+  }, []);
+
   // ---------------------------------------------------------------- starting and closing
 
   const started = useRef(false);
@@ -202,12 +237,17 @@ export function App() {
     }
   }, [apply, estimating, flush, model, say]);
 
-  const api = useMemo<AppApi | null>(() => (state && model ? { state, model, act, draft, type, say, choose, go: setScreen, ask, askText, askPath } : null), [state, model, act, draft, type, say, choose, ask, askText, askPath]);
+  const api = useMemo<AppApi | null>(() => (state && model ? { state, model, act, draft, type, say, choose, go: setScreen, ask, askText, askPath, openExample: chooseExample } : null), [state, model, act, draft, type, say, choose, ask, askText, askPath, chooseExample]);
 
   // ---------------------------------------------------------------- keys
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'F1') {
+        e.preventDefault();
+        if (!document.querySelector('[role="dialog"][aria-modal="true"]')) showHelp();
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const key = e.key.toLowerCase();
       const act1 = (f: () => unknown) => (e.preventDefault(), void f());
@@ -220,7 +260,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [act, estimate, model, newProject, openProject, save, screen]);
+  }, [act, estimate, model, newProject, openProject, save, screen, showHelp]);
 
   if (failure)
     return (
@@ -239,7 +279,10 @@ export function App() {
           <b>Prism SEM</b>
           <span className="project">{state.name}</span>
           {state.dirty && <span className="unsaved">Not saved</span>}
-          <ProjectMenu onNew={newProject} onOpen={() => openProject()} onSave={() => save()} onSaveAs={() => save(true)} />
+          <ProjectMenu onNew={newProject} onOpen={() => openProject()} onSave={() => save()} onExample={() => chooseExample()} onSaveAs={() => save(true)} />
+          <button type="button" id="helpbutton" className="barbutton" aria-expanded={help.open} title="F1" onClick={help.open ? closeHelp : showHelp}>
+            Help
+          </button>
         </header>
         <nav className="topbar" aria-label="Screens">
           {SCREENS.map((s) => (
@@ -264,9 +307,14 @@ export function App() {
           )}
           <span id="topactions" />
         </nav>
-        {screen === 'data' && <DataScreen />}
-        {screen === 'model' && <ModelScreen key={model.id} />}
-        {screen === 'results' && <ResultsScreen onEstimate={estimate} />}
+        <div className="work">
+          <div className="workarea">
+            {screen === 'data' && <DataScreen />}
+            {screen === 'model' && <ModelScreen key={model.id} />}
+            {screen === 'results' && <ResultsScreen onEstimate={estimate} />}
+          </div>
+          {help.open && <HelpPanel trail={help.trail} onTrail={(trail) => setHelp({ open: true, trail })} onExample={chooseExample} onClose={closeHelp} />}
+        </div>
         <footer className="statusbar">
           <span>{state.data ? state.data.source : 'No data yet'}</span>
           {state.data && <span>{plural(state.data.cases, 'case')}</span>}
@@ -285,6 +333,7 @@ export function App() {
         </div>
         {estimating !== null && <Progress name={estimating} />}
         {lost.length > 0 && !question && <RecoveryDialog copies={lost} onDone={(rest) => setLost(rest)} />}
+        {example && <ExampleDialog first={example.id} onOpen={openExample} onClose={() => setExample(null)} />}
         {question && <QuestionDialog q={question} />}
         {textQuestion && <TextDialog q={textQuestion} />}
       </div>
@@ -306,12 +355,13 @@ function DataActions() {
   );
 }
 
-function ProjectMenu({ onNew, onOpen, onSave, onSaveAs }: { onNew: () => void; onOpen: () => void; onSave: () => void; onSaveAs: () => void }) {
+function ProjectMenu({ onNew, onOpen, onExample, onSave, onSaveAs }: { onNew: () => void; onOpen: () => void; onExample: () => void; onSave: () => void; onSaveAs: () => void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const items: [string, string, () => void][] = [
     ['New project', 'Ctrl+N', onNew],
     ['Open project…', 'Ctrl+O', onOpen],
+    ['Open an example…', '', onExample],
     ['Save', 'Ctrl+S', onSave],
     ['Save as…', 'Ctrl+Shift+S', onSaveAs],
   ];
@@ -329,7 +379,7 @@ function ProjectMenu({ onNew, onOpen, onSave, onSaveAs }: { onNew: () => void; o
   };
   return (
     <div className="menubox" ref={box}>
-      <button type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className="barbutton" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         Project <Icon name="down" />
       </button>
       {open && (

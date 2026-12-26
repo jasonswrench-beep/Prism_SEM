@@ -14,17 +14,17 @@ import { ReportSection } from './ReportSection';
 
 type Section = 'summary' | 'fit' | 'estimates' | 'effects' | 'reliability' | 'residuals' | 'modindices' | 'matrices' | 'compare' | 'report';
 
-const SECTIONS: { id: Section; label: string }[] = [
-  { id: 'summary', label: 'Summary' },
-  { id: 'fit', label: 'Model fit' },
-  { id: 'estimates', label: 'Estimates' },
-  { id: 'effects', label: 'Effects' },
-  { id: 'reliability', label: 'Reliability' },
-  { id: 'residuals', label: 'Residuals' },
-  { id: 'modindices', label: 'Modification indices' },
-  { id: 'matrices', label: 'Covariance matrices' },
-  { id: 'compare', label: 'Compare models' },
-  { id: 'report', label: 'Report' },
+const SECTIONS: { id: Section; label: string; help: string }[] = [
+  { id: 'summary', label: 'Summary', help: 'fit' },
+  { id: 'fit', label: 'Model fit', help: 'fit' },
+  { id: 'estimates', label: 'Estimates', help: 'estimates' },
+  { id: 'effects', label: 'Effects', help: 'effects' },
+  { id: 'reliability', label: 'Reliability', help: 'reliability' },
+  { id: 'residuals', label: 'Residuals', help: 'misfit' },
+  { id: 'modindices', label: 'Modification indices', help: 'misfit' },
+  { id: 'matrices', label: 'Covariance matrices', help: 'estimates' },
+  { id: 'compare', label: 'Compare models', help: 'comparing' },
+  { id: 'report', label: 'Report', help: 'report' },
 ];
 
 /** Where each table is shown. One that isn't listed goes with the estimates. */
@@ -89,7 +89,7 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   const main = ['regressions', 'effects', 'reliability', 'loadings'].flatMap((id) => r?.bundle.tables.filter((t) => t.id === id) ?? []);
 
   return (
-    <main className="body results">
+    <main className="body results" data-help={SECTIONS.find((s) => s.id === section)!.help}>
       {slot &&
         r &&
         createPortal(

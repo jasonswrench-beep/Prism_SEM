@@ -30,7 +30,7 @@ export function useOpenData() {
 }
 
 export function DataScreen() {
-  const { state } = useApp();
+  const { state, openExample } = useApp();
   const [dialog, set] = useState<Dialog>(null);
   setDialog = set;
   const { openData, enterMatrix } = useOpenData();
@@ -38,7 +38,7 @@ export function DataScreen() {
   return (
     <>
       {!d ? (
-        <main className="blank">
+        <main className="blank" data-help="start">
           <h1>Start with your data</h1>
           <p>Open a data file, or type in a correlation or covariance matrix from a published study.</p>
           <div className="row">
@@ -50,9 +50,15 @@ export function DataScreen() {
             </button>
           </div>
           <p className="muted">Reads CSV, Excel, SPSS, Stata, SAS and JASP files. Your data stay on this computer.</p>
+          <p>
+            New here?{' '}
+            <button type="button" className="helplink" onClick={() => openExample()}>
+              Open an example
+            </button>
+          </p>
         </main>
       ) : (
-        <main className="body data">
+        <main className="body data" data-help={d.kind === 'cases' ? 'data' : 'matrix'}>
           <section className="card gridcard" aria-label="Data">
             {d.kind === 'cases' ? <Grid key={`${d.source}-${d.sheet}`} data={d} /> : <MatrixView data={d} />}
           </section>
@@ -205,7 +211,8 @@ const LIMIT = 60;
 
 function DataCheck({ data, onMissing, onReread }: { data: DataInfo; onMissing: () => void; onReread?: () => void }) {
   const { model } = useApp();
-  const numeric = useMemo(() => data.variables.filter((v) => v.numeric).map((v) => v.name), [data.variables]);
+  // A column that numbers the cases says nothing about them.
+  const numeric = useMemo(() => data.variables.filter((v) => v.numeric && !/(^|[_.])id$/i.test(v.name)).map((v) => v.name), [data.variables]);
   const inModel = useMemo(() => numeric.filter((n) => model.diagram.nodes.some((x) => x.name === n && x.kind === 'observed')), [numeric, model.diagram.nodes]);
   const [which, setWhich] = useState<'model' | 'all'>(inModel.length > 1 ? 'model' : 'all');
   const all = which === 'model' && inModel.length ? inModel : numeric;

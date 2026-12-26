@@ -350,7 +350,7 @@ fn is_blank(text: &str) -> bool {
     text.lines().all(|l| l.split(['#', '!']).next().unwrap_or("").trim().is_empty())
 }
 
-/// The first place below the diagram where a new variable touches nothing.
+/// The first place where a new variable touches nothing: beside the lowest one when they are alike, or else below it.
 fn free_spot(d: &Diagram, name: &str, kind: NodeKind) -> [f64; 2] {
     let (w, h) = diagram::size(kind, name);
     let free = |x: f64, y: f64| {
@@ -361,9 +361,9 @@ fn free_spot(d: &Diagram, name: &str, kind: NodeKind) -> [f64; 2] {
     };
     let left = d.nodes.iter().map(|n| n.x).fold(f64::INFINITY, f64::min);
     let left = if left.is_finite() { left } else { 120.0 };
-    let top = d.nodes.iter().map(|n| n.y).fold(f64::NEG_INFINITY, f64::max);
-    let top = if top.is_finite() { top + 90.0 } else { 90.0 };
-    (0..200).map(|k| [left + f64::from(k % 6) * 150.0, top + f64::from(k / 6) * 90.0]).find(|p| free(p[0], p[1])).unwrap_or([left, top])
+    let top = d.nodes.iter().max_by(|a, b| a.y.total_cmp(&b.y)).map_or(90.0, |n| if n.kind == kind { n.y } else { n.y + 90.0 });
+    let step = w + 28.0;
+    (0..200).map(|k| [left + f64::from(k % 6) * step, top + f64::from(k / 6) * 90.0]).find(|p| free(p[0], p[1])).unwrap_or([left, top])
 }
 
 /// Whether the model can be estimated with these data, point by point, as the Model screen lists it.

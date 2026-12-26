@@ -11,6 +11,7 @@ pub mod models;
 pub mod project;
 mod recovery;
 pub mod report;
+mod teaching;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -186,6 +187,17 @@ impl Session {
             }
             "new_project" => {
                 self.replace(Project::default(), None);
+                return self.answer(0);
+            }
+            "examples" => return Ok(teaching::list()),
+            "open_example" => {
+                #[derive(Deserialize)]
+                struct A {
+                    id: String,
+                    models: bool,
+                }
+                let a: A = parse(args)?;
+                self.replace(teaching::open(&a.id, a.models)?, None);
                 return self.answer(0);
             }
             "open_project" => {

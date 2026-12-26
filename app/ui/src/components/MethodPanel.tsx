@@ -11,7 +11,7 @@ export function MethodPanel() {
   const set = (x: Partial<Options>) => act('set_options', { id: model.id, options: { ...o, ...x } });
   const matrix = state.data?.kind === 'matrix';
   return (
-    <>
+    <section data-help="methods">
       <h2 className="second">Method</h2>
       <label className="field">
         Estimation
@@ -41,7 +41,7 @@ export function MethodPanel() {
           }}
         />
       )}
-    </>
+    </section>
   );
 }
 

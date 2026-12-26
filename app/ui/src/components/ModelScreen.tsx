@@ -96,7 +96,7 @@ export function ModelScreen() {
   ];
 
   return (
-    <main className="body model">
+    <main className="body model" data-help="drawing">
       <aside className="card pad scroll" aria-label="Models and variables">
         <ModelList manage />
         <h2 className="second">Variables</h2>
@@ -170,7 +170,7 @@ export function ModelScreen() {
             )}
           </div>
         )}
-        <div className="modelview" id="modelview" role="tabpanel" aria-labelledby={`tab-${tab}`}>
+        <div className="modelview" id="modelview" data-help={tab === 'syntax' ? 'syntax' : 'drawing'} role="tabpanel" aria-labelledby={`tab-${tab}`}>
           {tab === 'diagram' && (
             <Canvas
               tool={tool}

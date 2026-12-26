@@ -22,6 +22,8 @@ export interface AppApi {
   ask: (title: string, text: string, answers: { id: string; label: string }[]) => Promise<string | null>;
   askText: (title: string, label: string, action: string, initial: string) => Promise<string | null>;
   askPath: AskPath;
+  /** Asks which example to open; with an id, that one is chosen to begin with. */
+  openExample: (id?: string) => void;
 }
 
 export const AppContext = createContext<AppApi | null>(null);

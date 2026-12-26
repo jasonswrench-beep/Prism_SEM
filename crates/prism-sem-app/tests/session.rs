@@ -252,3 +252,47 @@ fn unsaved_work_is_offered_again() {
     assert_eq!(next.go("recovery_list", json!({})), json!([]));
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// Every example opens unsaved, is ready to estimate, and gives the χ² and df that lavaan 0.7-4 gives for it.
+#[test]
+fn the_examples_open_and_agree_with_lavaan() {
+    let app = App::new();
+    let known = [("work_support", vec![(35.629, 32.0), (36.222, 33.0)]), ("team_talk", vec![(69.804, 51.0), (649.304, 54.0)]), ("reading_growth", vec![(1.496, 5.0), (1.838, 7.0)]), ("class_grades", vec![])];
+    let list = app.go("examples", Value::Null);
+    assert_eq!(list.as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), known.iter().map(|k| k.0).collect::<Vec<_>>());
+    for (id, fits) in known {
+        let v = app.go("open_example", json!({ "id": id, "models": true }));
+        assert_eq!((&v["state"]["dirty"], &v["state"]["path"]), (&json!(false), &Value::Null));
+        for (k, m) in v["state"]["models"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(app.go("check", json!({ "id": m["id"] }))["ready"], true, "{id}");
+            app.go("estimate", json!({ "id": m["id"] }));
+            let r = app.go("result", json!({ "id": m["id"] }));
+            assert_eq!(r["bundle"]["status"]["state"], "ok", "{id}: {}", r["bundle"]["status"]);
+            let f = &r["bundle"]["fields"];
+            if let Some((chisq, df)) = fits.get(k) {
+                assert!((f["fit.chisq"].as_f64().unwrap() - chisq).abs() < 0.002, "{id}: {}", f["fit.chisq"]);
+                assert_eq!(f["fit.df"].as_f64(), Some(*df));
+            }
+        }
+        // To draw it yourself: the same data and an empty model.
+        let v = app.go("open_example", json!({ "id": id, "models": false }));
+        assert_eq!(v["model"]["text"], "");
+        assert!(!v["state"]["data"].is_null());
+    }
+}
+
+#[test]
+fn impossible_correlations_are_pointed_out() {
+    let app = App::new();
+    let model = "f =~ a + b\ng =~ c + d";
+    let said = |matrix: &str| {
+        app.go("open_matrix", json!({ "names": "a b c d", "matrix": matrix, "n": 300 }));
+        app.go("set_text", json!({ "id": 1, "text": model }));
+        app.go("estimate", json!({ "id": 1 }));
+        let r = app.go("result", json!({ "id": 1 }));
+        r["bundle"]["diagnostics"].as_array().unwrap().iter().find(|d| d["id"] == "impossible").map(|d| d["message"].as_str().unwrap().to_string())
+    };
+    assert_eq!(said("1\n.6 1\n.3 .3 1\n.3 .3 .6 1"), None);
+    let message = said("1\n.4 1\n.6 .6 1\n.6 .6 .4 1").expect("a factor correlation of 1.5");
+    assert!(message.contains("f and g is beyond 1"), "{message}");
+}

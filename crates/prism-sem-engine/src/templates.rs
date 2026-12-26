@@ -177,7 +177,33 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
     }
     let count = r.number("par.count")? as usize;
     let loadings: Vec<f64> = (1..=count).filter(|k| r.text(&format!("par.{k}.label")).is_some_and(|l| l.contains(" =~ "))).filter_map(|k| r.number(&format!("par.{k}.std"))).collect();
-    if !loadings.is_empty() {
+    let growth = r.title == "Latent Growth Model";
+    if growth {
+        // The loadings are the times of measurement; what a growth model is for is where growth starts and how fast it goes.
+        let label = |k: usize| r.text(&format!("par.{k}.label")).unwrap_or("");
+        let at = |k: usize, what: &str| r.number(&format!("par.{k}.{what}")).filter(|v| v.is_finite());
+        let latent = |n: &str| (1..=count).any(|k| label(k).split_once(" =~ ").is_some_and(|(f, _)| f == n));
+        let predicted = (1..=count).any(|k| label(k).split_once(" ~ ").is_some_and(|(y, _)| latent(y)));
+        let means: Vec<String> = (1..=count)
+            .filter_map(|k| {
+                let f = label(k).strip_suffix(" ~1").filter(|f| latent(f))?;
+                Some(format!("{} for {f} (*SE* = {}, *p* {})", num(at(k, "est")?, 2), num(at(k, "se")?, 2), p_clause(at(k, "p")?)))
+            })
+            .collect();
+        let spreads: Vec<String> = (1..=count)
+            .filter_map(|k| {
+                let (a, b) = label(k).split_once(" ~~ ")?;
+                (a == b && latent(a)).then_some(())?;
+                Some(format!("{} for {a} (*SE* = {}, *p* {})", num(at(k, "est")?, 2), num(at(k, "se")?, 2), p_clause(at(k, "p")?)))
+            })
+            .collect();
+        if !means.is_empty() {
+            text += &format!(" The {} was {}.", if predicted { "intercept" } else { "mean" }, series(&means));
+        }
+        if !spreads.is_empty() {
+            text += &format!(" The {}variance was {}.", if predicted { "residual " } else { "" }, series(&spreads));
+        }
+    } else if !loadings.is_empty() {
         let (lo, hi) = loadings.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
         text += &format!(" Standardized loadings ranged from {} to {}.", no_leading_zero(lo, 2), no_leading_zero(hi, 2));
     }
@@ -210,17 +236,20 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
     if !paths.is_empty() {
         text += &format!(" Standardized paths: {}.", series(&paths));
     }
-    // Defined parameters, such as indirect effects, with their intervals (bootstrap ones when the run had a bootstrap).
+    // Defined parameters, such as indirect effects, with their intervals (Monte Carlo or bootstrap ones when
+    // the run had either).
     let level = r.settings.get("level").and_then(serde_json::Value::as_f64).unwrap_or(0.95);
     let mut defined = Vec::new();
+    let drawn = r.number("mc.draws").is_some();
+    let end = |k: usize, which: &str| drawn.then(|| r.number(&format!("par.{k}.mc.{which}"))).flatten().or_else(|| r.number(&format!("par.{k}.{which}")));
     for k in 1..=count {
         let Some(label) = r.text(&format!("par.{k}.label")) else { continue };
         let Some((d, _)) = label.split_once(" := ") else { continue };
-        let (Some(e), Some(lo), Some(hi)) = (r.number(&format!("par.{k}.est")), r.number(&format!("par.{k}.lower")), r.number(&format!("par.{k}.upper"))) else { continue };
+        let (Some(e), Some(lo), Some(hi)) = (r.number(&format!("par.{k}.est")), end(k, "lower"), end(k, "upper")) else { continue };
         defined.push(format!("{d} = {}, {}", num(e, 2), ci(level, lo, hi, 2)));
     }
     if !defined.is_empty() {
-        text += &format!(" Defined effects: {}.", series(&defined));
+        text += &format!(" Defined effects{}: {}.", if drawn { ", with Monte Carlo intervals" } else { "" }, series(&defined));
     }
     Some(text)
 }

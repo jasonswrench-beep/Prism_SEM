@@ -1524,6 +1524,9 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
     } else {
         Diagnostic { id: "heywood".into(), title: "Heywood cases".into(), state: DiagnosticState::ReviewNeeded, message: format!("Negative variance estimate{} for {}: the solution is improper. The model may be misspecified or the sample too small.", if negative.len() == 1 { "" } else { "s" }, negative.join(", ")) }
     });
+    if let Some(message) = impossible(&model, &th) {
+        b.diagnostics.push(Diagnostic { id: "impossible".into(), title: "Impossible correlations".into(), state: DiagnosticState::ReviewNeeded, message });
+    }
     b.diagnostics.push(common::size_diagnostic(n as usize, format!("{} {} for {} free parameters", n as usize, if pr.fiml { "cases (incomplete ones included by FIML)" } else { "complete cases" }, model.nfree)));
     Ok(b)
 }
@@ -1605,6 +1608,37 @@ fn effect_tables(b: &mut ResultBundle, model: &Model, names: &[String], th: &[f6
         footnotes.push("These intervals assume the effects are normally distributed, which indirect effects often are not. Bootstrap or Monte Carlo intervals are better for reporting.".into());
     }
     b.tables.push(Table { id: "effects".into(), title: "Direct, indirect and total effects".into(), columns, rows, footnotes });
+}
+
+/// What to say when the estimates imply correlations that no variables could have: one beyond 1 in size, or a set of them
+/// that can't hold together (a matrix that is not positive definite).
+fn impossible(model: &Model, th: &[f64]) -> Option<String> {
+    let mut beyond: Vec<String> = Vec::new();
+    let mut together = true;
+    for g in 0..model.groups {
+        let im = model.implied_full(g, th)?;
+        // The latent variables as a whole, and the residuals of all variables.
+        for (m, all) in [(&im.full, false), (&im.s, true)] {
+            let v: Vec<usize> = (0..model.t()).filter(|&i| (all || model.is_latent(i)) && m[i][i] > 1e-8).collect();
+            let r: Mat = v.iter().map(|&i| v.iter().map(|&j| if i == j { 1.0 + 1e-6 } else { m[i][j] / (m[i][i] * m[j][j]).sqrt() }).collect()).collect();
+            for i in 0..v.len() {
+                for j in 0..i {
+                    let pair = format!("{} and {}", model.name_of(v[j]), model.name_of(v[i]));
+                    if r[i][j].abs() > 1.0 + 1e-6 && !beyond.contains(&pair) {
+                        beyond.push(pair);
+                    }
+                }
+            }
+            together &= crate::analysis::linalg::cholesky(&r).is_some();
+        }
+    }
+    if !beyond.is_empty() {
+        Some(format!("The estimated correlation of {} is beyond 1, which no variables can have. They may be one thing measured twice, or the sample may be too small for the model.", crate::apa::series(&beyond)))
+    } else if !together {
+        Some("The estimated correlations of the latent variables or the residuals can't all hold at once (their matrix is not positive definite). The model may be misspecified, or the sample too small for it.".into())
+    } else {
+        None
+    }
 }
 
 /// Observed and implied covariances and the residuals between them.
