@@ -6,7 +6,9 @@
 //! variable, and modification indices.
 
 pub mod boot;
+pub mod compare;
 pub mod diagram;
+pub mod edit;
 pub mod effects;
 pub mod estimate;
 pub mod identify;

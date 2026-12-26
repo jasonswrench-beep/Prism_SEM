@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use prism_sem_engine::analysis::sem::{self, matrix::{self, MatrixData}};
+use prism_sem_engine::analysis::sem::{self, compare, matrix::{self, MatrixData}};
 use prism_sem_engine::analysis::screening;
 use prism_sem_engine::import::read_file;
 use prism_sem_engine::result::Status;
@@ -147,6 +147,30 @@ fn invariance_steps_agree_with_lavaan() {
             }
         }
     }
+}
+
+#[test]
+fn model_comparisons_agree_with_lavaan() {
+    let (ds, r) = (data("factors.csv"), read("reference.json"));
+    let nested = [THREE.to_string(), format!("{THREE}\nvisual ~~ 0*speed"), format!("{THREE}\nvisual ~~ 0*speed\nverbal ~~ 0*speed\nw4 ~~ v*w4\nw6 ~~ v*w6")];
+    let fit = |m: &str, est: &str| sem::run(&ds, &spec(serde_json::json!({ "model": m, "estimator": est }))).unwrap();
+    for est in ["ml", "mlr", "mlm"] {
+        let fits: Vec<_> = nested.iter().map(|m| fit(m, est)).collect();
+        // The order they are given in doesn't matter.
+        let b = compare::run(&[("C".into(), &fits[2]), ("A".into(), &fits[0]), ("B".into(), &fits[1])]).unwrap();
+        assert_eq!(b.text("model.2.name"), Some("B"));
+        for k in 0..2 {
+            for f in ["chisq", "df", "p"] {
+                near(&format!("{est} difference {} {f}", k + 1), b.number(&format!("diff.{}.{f}", k + 1)).unwrap(), &r["compared"][est][k][f], 0.5e-4);
+            }
+        }
+    }
+    // Models of other variables, or fitted another way, get no test.
+    let (a, other) = (fit(THREE, "ml"), fit("visual =~ w1 + w2 + w3 + w4", "ml"));
+    let b = compare::run(&[("A".into(), &a), ("B".into(), &other)]).unwrap();
+    assert!(b.number("diff.1.chisq").is_none() && b.tables[0].footnotes[0].contains("can't be compared"));
+    let b = compare::run(&[("A".into(), &a), ("B".into(), &fit(&nested[1], "mlr"))]).unwrap();
+    assert!(b.number("diff.1.chisq").is_none());
 }
 
 #[test]

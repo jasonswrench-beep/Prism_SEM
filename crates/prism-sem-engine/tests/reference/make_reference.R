@@ -99,6 +99,14 @@ for (est in c("ML", "MLR")) {
   inv[[tolower(est)]] <- lapply(2:4, function(k) { l <- lavTestLRT(fits[[k - 1]], fits[[k]]); list(dchisq = l[2, "Chisq diff"], ddf = l[2, "Df diff"], p = l[2, "Pr(>Chisq)"]) })
 }
 
+# Candidate models of the same data: the three factors, with one covariance at 0, and with two more constraints.
+nested <- c(three, paste0(three, "\nvisual ~~ 0*speed"), paste0(three, "\nvisual ~~ 0*speed\nverbal ~~ 0*speed\nw4 ~~ v*w4\nw6 ~~ v*w6"))
+compared <- list()
+for (est in c("ML", "MLR", "MLM")) {
+  fits <- lapply(nested, function(m) sem(m, d, estimator = est, control = tight, optim.force.converged = TRUE))
+  compared[[tolower(est)]] <- lapply(2:3, function(k) { l <- lavTestLRT(fits[[k - 1]], fits[[k]], method = if (est == "ML") "default" else "satorra.bentler.2001"); list(chisq = l[2, "Chisq diff"], df = l[2, "Df diff"], p = l[2, "Pr(>Chisq)"]) })
+}
+
 # The same model from cases and from their covariance matrix, or correlations with standard deviations.
 v <- paste0("w", 1:9)
 S <- cov(d[v])
@@ -124,4 +132,4 @@ V <- vcov(med)[c("a", "b"), c("a", "b")]; set.seed(1)
 D <- matrix(rnorm(4e6), ncol = 2) %*% chol(V)
 mc <- as.list(unname(quantile((D[, 1] + coef(med)[["a"]]) * (D[, 2] + coef(med)[["b"]]), c(.025, .975))))
 
-writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")
+writeLines(jsonlite::toJSON(list(made_with = paste0(R.version.string, ", lavaan ", packageVersion("lavaan")), cases = out, invariance = inv, compared = compared, matrix = matrix_case, screening = screening, monte_carlo = mc), auto_unbox = TRUE, digits = NA, na = "null", null = "null", pretty = 1), "reference.json")
