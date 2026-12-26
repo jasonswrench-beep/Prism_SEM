@@ -1,5 +1,7 @@
 # Fits every model in cases.json with lavaan and writes reference.json: the values tests/lavaan.rs compares the engine
 # with. Run from this folder, after make_data.R: Rscript make_reference.R
+# Needs lavaan 0.7 or later: 0.6 gives other standard errors with ordinal data and with constraints across groups.
+stopifnot(packageVersion("lavaan") >= "0.7")
 library(lavaan)
 cases <- jsonlite::fromJSON("cases.json", simplifyVector = FALSE)
 tight <- list(rel.tol = 1e-13, iter.max = 10000, eval.max = 20000)
@@ -66,10 +68,8 @@ reference <- function(case) {
     mi <- tryCatch(modindices(f), error = function(e) NULL)
     if (!is.null(mi) && nrow(mi)) { mi <- mi[mi$op %in% c("=~", "~~"), ]; r$mi <- setNames(lapply(seq_len(nrow(mi)), function(i) list(mi = mi$mi[i], epc = mi$epc[i])), paste0(mi$lhs, mi$op, mi$rhs)) }
   }
-  # Standardized residuals (each over its standard error), for complete-data ML. Not with equality constraints across
-  # groups: lavaan 0.6 leaves the constraints out of these standard errors. In 1,200 samples simulated from the
-  # metric-invariance model the residual of var(w1) had a standard deviation of .0497; the engine gives .0493, lavaan .0343.
-  if (!length(s$group_equal) && is.null(s$missing) && is.null(s$estimator) && fm[["df"]] > 0) {
+  # Standardized residuals (each over its standard error), for complete-data ML.
+  if (is.null(s$missing) && is.null(s$estimator) && fm[["df"]] > 0) {
     z <- residuals(f, type = "standardized")
     if (length(gl) < 2) z <- list(z)
     r$residual_z <- list()

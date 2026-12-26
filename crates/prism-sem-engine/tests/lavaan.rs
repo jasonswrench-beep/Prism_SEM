@@ -43,14 +43,7 @@ fn not_reported(spec: &Value, key: &str) -> bool {
     (ord || fiml) && key.ends_with(".robust") || ord && (key.contains("~*~") || key.contains("~1"))
 }
 
-/// lavaan 0.7 changed the standard errors and scaling it gives with ordinal data, and the engine follows 0.7; those are
-/// only compared when the reference was made with it.
-fn old_ordinal(spec: &Value, made_with: &str) -> bool {
-    spec["estimator"] == "wlsmv" && made_with.contains("lavaan 0.6")
-}
-
-fn check(case: &Value, want: &Value, made_with: &str) -> (usize, Vec<String>) {
-    let old = old_ordinal(&case["spec"], made_with);
+fn check(case: &Value, want: &Value) -> (usize, Vec<String>) {
     let ds = read_file(&dir().join(case["data"].as_str().unwrap())).unwrap().0;
     let b = sem::run(&ds, &serde_json::from_value(case["spec"].clone()).unwrap()).unwrap();
     if b.status != Status::Ok {
@@ -77,16 +70,13 @@ fn check(case: &Value, want: &Value, made_with: &str) -> (usize, Vec<String>) {
         let k = labels.iter().position(|l| l == par || l.split_once(":=").is_some_and(|(d, _)| par.starts_with(&format!("{d}:="))));
         for (f, tol) in [("est", EST), ("std", EST), ("se", SE), ("stdse", SE)] {
             // lavaan gives a fixed parameter a standard error of 0; the engine gives it none.
-            if old && f.ends_with("se") {
-                continue;
-            }
             if let Some(w) = v[f].as_f64().filter(|w| f == "est" || f == "std" || *w > 1e-8) {
                 close(format!("{par} {f}"), k.and_then(|k| b.number(&format!("par.{}.{f}", k + 1))), w, tol);
             }
         }
     }
     for (m, v) in want["fit"].as_object().unwrap() {
-        if !not_reported(&case["spec"], m) && !(old && m.contains("scal")) {
+        if !not_reported(&case["spec"], m) {
             close(m.clone(), b.number(&field(m)), v.as_f64().unwrap(), FIT);
         }
     }
@@ -121,7 +111,7 @@ fn every_reference_model_agrees_with_lavaan() {
     let (mut total, mut failed) = (0, Vec::new());
     for case in cases {
         let id = case["id"].as_str().unwrap();
-        let (n, bad) = check(case, &reference["cases"][id], reference["made_with"].as_str().unwrap());
+        let (n, bad) = check(case, &reference["cases"][id]);
         eprintln!("{id}: {} of {n} values agree", n - bad.len().min(n));
         total += n;
         failed.extend(bad.into_iter().map(|b| format!("{id}: {b}")));

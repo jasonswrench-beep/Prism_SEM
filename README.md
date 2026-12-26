@@ -23,10 +23,10 @@ people will use, with its data, model and results screens, comes next. There is 
 
 `cargo test --release` fits 42 reference models to data made for this project and compares the results with the R package
 lavaan: estimates to 5 decimals, standard errors and fit to 4 (large statistics to the same number of significant
-digits). The references were made with lavaan 0.6-17. For the three models with ordinal items only the estimates and
-unscaled fit are compared, because lavaan 0.7 changed the standard errors and the engine follows the newer version.
+digits). The references were made with lavaan 0.7-4. Robust versions of CFI, TLI and RMSEA aren't given for ordinal data
+or for missing data without robust estimation, so those aren't compared.
 
-To make the references again, with R and lavaan installed:
+To make the references again, with R and lavaan 0.7 or later installed:
 
 ```
 cd crates/prism-sem-engine/tests/reference
