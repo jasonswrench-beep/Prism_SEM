@@ -197,6 +197,12 @@ impl Session {
         match command {
             "state" => return self.answer(0),
             "autosave" => return self.autosave(),
+            // The window is closing and the person chose not to save, so no copy is kept either.
+            "discard_changes" => {
+                self.dirty = false;
+                self.clear_recovery();
+                return Ok(Value::Null);
+            }
             "recovery_list" => return Ok(json!(self.recovery_list())),
             "recover" | "discard_recovery" => {
                 #[derive(Deserialize)]

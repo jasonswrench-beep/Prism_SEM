@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use prism_sem_app::{run, Session};
 use serde_json::Value;
-use tauri::{Manager, RunEvent, State};
+use tauri::{Manager, RunEvent, State, Url};
 
 struct Engine(Arc<Mutex<Session>>);
 
@@ -35,9 +35,20 @@ fn given(args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
     args.map(PathBuf::from).find(|p| p.extension().is_some_and(|e| OPENS.iter().any(|o| e.eq_ignore_ascii_case(o))) && p.is_file())
 }
 
+/// Whether an address is the program's own page: `tauri://localhost`, which Windows writes `http://tauri.localhost`.
+fn own_page(url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost") && url.port().is_none(),
+        _ => false,
+    }
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // The window shows the program and nothing else, whatever is dropped on it or linked to.
+        .plugin(tauri::plugin::Builder::<tauri::Wry>::new("own-page").on_navigation(|_, url| own_page(url)).build())
         .setup(|app| {
             // Unsaved work is copied to the app's own data folder every half minute, for recovery after a crash.
             let session = match app.path().app_local_data_dir() {
@@ -72,6 +83,15 @@ fn autosave(handle: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_stays_on_its_own_page() {
+        let own = |u: &str| own_page(&Url::parse(u).unwrap());
+        assert!(own("tauri://localhost/") && own("http://tauri.localhost/index.html#x"));
+        for u in ["https://example.com/", "http://tauri.localhost.example.com/", "http://tauri.localhost:8080/", "http://localhost/", "file:///C:/page.html", "data:text/html,x"] {
+            assert!(!own(u), "{u}");
+        }
+    }
 
     #[test]
     fn a_data_file_or_a_project_is_opened_and_anything_else_is_not() {

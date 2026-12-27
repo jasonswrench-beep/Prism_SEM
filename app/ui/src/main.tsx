@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './styles.css';
 import { watchDialogs } from './dialogfocus';
+import { refuseDrops } from './drops';
 
 /** If something unexpected breaks a screen, say so in plain words instead of leaving a blank page. */
 class Fallback extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -31,6 +32,7 @@ const root = document.getElementById('root');
 if (!root) throw new Error('The page has no #root element.');
 // Focus, Tab and the arrow keys in every dialog (dialogfocus.ts).
 watchDialogs(document);
+refuseDrops(window);
 createRoot(root).render(
   <StrictMode>
     <Fallback>

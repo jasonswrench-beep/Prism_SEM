@@ -56,6 +56,12 @@ const example = (p) => p.page.getByRole('button', { name: 'Open an example' }).c
   await p.shot('3-results');
   console.log('An example was opened and estimated, and help opened.');
 
+  // The window stays on its own page.
+  const address = p.page.url();
+  await p.page.evaluate(() => void (location.href = 'https://example.com/'));
+  await wait(2000);
+  assert.equal(p.page.url(), address, 'the window left its own page');
+
   // Leaving with unsaved work asks first.
   p.close();
   await p.page.getByRole('dialog').getByText('Save changes first?').waitFor();
@@ -81,8 +87,11 @@ const example = (p) => p.page.getByRole('button', { name: 'Open an example' }).c
   await p.page.getByRole('button', { name: 'Add x to the diagram' }).waitFor();
   await p.shot('4-data-file');
   p.close();
-  await p.page.getByRole('dialog').getByText('Save changes first?').waitFor({ timeout: 4000 }).then(() => p.button("Don't save").click(), () => {});
+  await p.page.getByRole('dialog').getByText('Save changes first?').waitFor();
+  await p.button("Don't save").click();
   await p.gone();
+  const copies = path.join(process.env.LOCALAPPDATA, 'io.github.jasonswrench-beep.prismsem', 'recovery');
+  assert.deepEqual(fs.existsSync(copies) ? fs.readdirSync(copies) : [], [], 'a copy of unwanted work was kept');
   console.log('A data file opened on the Model screen.');
   process.exit(0);
 })().catch((e) => {

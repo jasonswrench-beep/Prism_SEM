@@ -253,6 +253,19 @@ fn unsaved_work_is_offered_again() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+#[test]
+fn work_that_is_not_wanted_leaves_no_copy() {
+    let dir = folder("discard");
+    let app = App(Mutex::new(Session::with_recovery(dir.clone())));
+    app.go("set_text", json!({ "id": 1, "text": "y ~ x" }));
+    assert_eq!(app.go("autosave", json!({}))["saved"], true);
+    app.go("discard_changes", json!({}));
+    // The program saves a last copy on its way out, which must not bring it back.
+    assert_eq!(app.go("autosave", json!({}))["saved"], false);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// Every example opens unsaved, is ready to estimate, and gives the χ² and df that lavaan 0.7-4 gives for it.
 #[test]
 fn the_examples_open_and_agree_with_lavaan() {
