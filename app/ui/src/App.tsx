@@ -213,7 +213,10 @@ export function App() {
       const w = getCurrentWindow();
       stop = await w.onCloseRequested(async (e) => {
         e.preventDefault();
-        if (await leave.current()) await w.destroy();
+        if (!(await leave.current())) return;
+        // Saved, or not wanted: either way no recovery copy stays behind.
+        await call('discard_changes');
+        await w.destroy();
       });
     });
     return () => stop();

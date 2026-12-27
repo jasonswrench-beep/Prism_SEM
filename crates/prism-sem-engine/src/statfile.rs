@@ -631,11 +631,19 @@ pub fn read_jasp(bytes: &[u8], name: &str) -> Result<(Dataset, ImportReport)> {
     // SQLite reads from a file, so the database is copied to a temporary one that is removed afterwards. Its name is
     // unpredictable and it must be new, so nothing else can be put in its place.
     let (tmp, mut file) = new_temp_file()?;
+    let tmp = Temporary(tmp);
     std::io::Write::write_all(&mut file, &db)?;
     drop(file);
-    let result = read_jasp_db(&tmp, name);
-    let _ = std::fs::remove_file(&tmp);
-    result
+    read_jasp_db(&tmp.0, name)
+}
+
+/// A file that is removed when this goes out of scope, however that happens.
+struct Temporary(std::path::PathBuf);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 static JASP_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -802,6 +810,21 @@ mod codebook_tests {
         assert_eq!(super::codebook_codes("a=99|Prefer not to answer;b=98|Don't know"), vec![(1, 99.0), (2, 98.0)]);
         assert_eq!(super::codebook_codes(r"a=-9|One\;two;c=7|x\\"), vec![(1, -9.0), (3, 7.0)]);
         assert!(super::codebook_codes("something else").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod temporary_tests {
+    #[test]
+    fn a_temporary_file_is_removed_even_after_a_panic() {
+        let (path, file) = super::new_temp_file().unwrap();
+        drop(file);
+        let held = path.clone();
+        let failed = std::panic::catch_unwind(move || {
+            let _tmp = super::Temporary(held);
+            panic!("while reading");
+        });
+        assert!(failed.is_err() && !path.exists());
     }
 }
 

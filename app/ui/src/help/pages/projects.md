@@ -10,7 +10,7 @@ Change a model or the data after estimating, and the results stay but are marked
 
 ## If something goes wrong
 
-Unsaved work is copied every half minute to a folder of Prism SEM's own on your computer. After a crash, or if you closed without saving, you are offered the copy the next time you start.
+Unsaved work is copied every half minute to a folder of Prism SEM's own on your computer. After a crash, you are offered the copy the next time you start. If you close and choose **Don't save**, the copy is deleted.
 
 ## Opening from elsewhere
 
