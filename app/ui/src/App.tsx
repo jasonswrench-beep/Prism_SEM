@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import logo from './assets/Prism-SEM.svg';
-import { AppContext, type AppApi, type Screen } from './context';
+import { AppContext, useApp, type AppApi, type Screen } from './context';
 import { call, inTauri } from './bridge';
 import { DataScreen, useOpenData } from './components/DataScreen';
 import { ExampleDialog } from './components/ExampleDialog';
@@ -11,7 +11,7 @@ import { QuestionDialog, TextDialog, type Question, type TextQuestion } from './
 import { ModelScreen } from './components/ModelScreen';
 import { Progress } from './components/Progress';
 import { RecoveryDialog, type Lost } from './components/RecoveryDialog';
-import { ResultsScreen } from './components/ResultsScreen';
+import { forgetChoices, openAtSummary, ResultsScreen } from './components/ResultsScreen';
 import { plural } from './format';
 import { HelpPanel, type Trail } from './help/HelpPanel';
 import { PROJECT, pickToOpen, pickToSave } from './files';
@@ -32,6 +32,8 @@ export function App() {
   const [question, setQuestion] = useState<Question | null>(null);
   const [textQuestion, setTextQuestion] = useState<TextQuestion | null>(null);
   const [lost, setLost] = useState<Lost[]>([]);
+  /** Counts the projects opened, so that nothing chosen on the Results screen is carried from one to the next. */
+  const [opened, setOpened] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
 
   const say = useCallback((text: string, bad = false) => setMessage({ text, bad, key: Date.now() }), []);
@@ -63,7 +65,12 @@ export function App() {
         try {
           let a = await call<Answer>(cmd, args);
           // Commands about the data answer with the first model; the one being shown stays.
-          if (['open_data', 'open_matrix', 'set_missing', 'save_project'].includes(cmd) && current.current && a.model.id !== current.current) a = { ...a, ...(await call<Answer>('model', { id: current.current })) };
+          if (['open_data', 'open_matrix', 'set_missing', 'set_ordinal', 'undo_data', 'redo_data', 'save_project'].includes(cmd) && current.current && a.model.id !== current.current) a = { ...a, ...(await call<Answer>('model', { id: current.current })) };
+          if (['new_project', 'open_project', 'open_example', 'recover'].includes(cmd)) {
+            forgetChoices();
+            setOpened((n) => n + 1);
+          }
+          if (cmd === 'delete_model') forgetChoices(args.id as number);
           apply(a, true);
           return a;
         } catch (e) {
@@ -107,6 +114,7 @@ export function App() {
 
   // ---------------------------------------------------------------- the project
 
+  const saveAs = useRef<() => Promise<boolean>>(async () => false);
   const save = useCallback(
     async (elsewhere = false): Promise<boolean> => {
       await flush();
@@ -115,12 +123,24 @@ export function App() {
         path = await pickToSave([PROJECT], 'Save project', state?.name ?? 'Untitled project', askPath);
         if (!path) return false;
       }
-      const a = await act('save_project', path ? { path } : {});
+      const to = path ? { path } : {};
+      let replace = false;
+      if (await call<boolean>('changed_on_disk', to).catch(() => false)) {
+        const answer = await ask('This project was saved somewhere else', `The file of ${state?.name ?? 'this project'} was changed after you opened it here, perhaps in another Prism SEM window. Replacing it loses those changes. Save under another name to keep both.`, [
+          { id: 'replace', label: 'Replace it' },
+          { id: 'elsewhere', label: 'Save as…' },
+        ]);
+        if (answer === 'elsewhere') return saveAs.current();
+        if (answer !== 'replace') return false;
+        replace = true;
+      }
+      const a = await act('save_project', { ...to, replace });
       if (a) say(`Saved ${a.state.name}.`);
       return !!a;
     },
-    [act, askPath, flush, say, state?.name, state?.path],
+    [act, ask, askPath, flush, say, state?.name, state?.path],
   );
+  saveAs.current = () => save(true);
   /** Asks what to do with unsaved work. False: stay. */
   const mayLeave = useCallback(async () => {
     await flush();
@@ -142,13 +162,17 @@ export function App() {
       if (!(await mayLeave())) return;
       const p = path ?? (await pickToOpen(PROJECT, 'Open project', askPath));
       if (!p) return;
+      if (await call<boolean>('open_elsewhere', { path: p }).catch(() => false)) {
+        const name = p.split(/[\\/]/).pop();
+        if (!(await ask('This project is already open', `${name} is open in another Prism SEM window. Changes made in one window don’t show in the other, so it is best to go on in that one.`, [{ id: 'open', label: 'Open it here too' }]))) return;
+      }
       const before = current.current;
       current.current = 0;
       const a = await act('open_project', { path: p });
       if (a) setScreen(a.state.models.some((m) => m.status !== 'none') ? 'results' : a.state.data ? 'model' : 'data');
       else current.current = before;
     },
-    [act, askPath, mayLeave],
+    [act, ask, askPath, mayLeave],
   );
 
   const [example, setExample] = useState<{ id?: string } | null>(null);
@@ -244,8 +268,11 @@ export function App() {
     [apply, estimating, flush, model, say],
   );
   const estimate = useCallback(async () => {
-    if (await work('estimate', `Estimating ${model?.name}`)) setScreen('results');
-  }, [model?.name, work]);
+    const first = state?.models.find((m) => m.id === model?.id)?.status === 'none';
+    if (!(await work('estimate', `Estimating ${model?.name}`))) return;
+    openAtSummary(first);
+    setScreen('results');
+  }, [model?.id, model?.name, state?.models, work]);
   const testInvariance = useCallback(() => work('test_invariance', `Testing invariance of ${model?.name}`), [model?.name, work]);
 
   const api = useMemo<AppApi | null>(() => (state && model ? { state, model, act, draft, type, say, testInvariance, choose, go: setScreen, ask, askText, askPath, openExample: chooseExample } : null), [state, model, act, draft, type, say, testInvariance, choose, ask, askText, askPath, chooseExample]);
@@ -268,6 +295,7 @@ export function App() {
       else if (key === 'enter' && screen === 'model') act1(estimate);
       else if ('123'.includes(key)) act1(() => setScreen(SCREENS[Number(key) - 1].id));
       else if ((key === 'z' || key === 'y') && screen === 'model' && model && !(e.target as HTMLElement).closest('input')) act1(() => act(key === 'y' || e.shiftKey ? 'redo' : 'undo', { id: model.id }));
+      else if ((key === 'z' || key === 'y') && screen === 'data' && !(e.target as HTMLElement).closest('input')) act1(() => act(key === 'y' || e.shiftKey ? 'redo_data' : 'undo_data'));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -322,7 +350,7 @@ export function App() {
           <div className="workarea">
             {screen === 'data' && <DataScreen />}
             {screen === 'model' && <ModelScreen key={model.id} />}
-            {screen === 'results' && <ResultsScreen onEstimate={estimate} />}
+            {screen === 'results' && <ResultsScreen key={opened} onEstimate={estimate} />}
           </div>
           {help.open && <HelpPanel trail={help.trail} onTrail={(trail) => setHelp({ open: true, trail })} onExample={chooseExample} onClose={closeHelp} />}
         </div>
@@ -353,9 +381,20 @@ export function App() {
 }
 
 function DataActions() {
+  const { state, act } = useApp();
   const { openData, enterMatrix } = useOpenData();
   return (
     <>
+      {state.data && (
+        <>
+          <button type="button" className="btn" disabled={!state.can_undo_data} title="Ctrl+Z" onClick={() => act('undo_data')}>
+            Undo
+          </button>
+          <button type="button" className="btn" disabled={!state.can_redo_data} title="Ctrl+Y" onClick={() => act('redo_data')}>
+            Redo
+          </button>
+        </>
+      )}
       <button type="button" className="btn" onClick={openData}>
         Open data…
       </button>

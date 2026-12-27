@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boundary, edgeLabel, inferKind, isAbsent, readModifier, route, setsScale, writeModifier, type DEdge, type DNode } from './diagram';
+import { boundary, edgeLabel, inferKind, isAbsent, pathOf, readModifier, routes, setsScale, writeModifier, type DEdge, type DNode } from './diagram';
 
 const node = (name: string, kind: DNode['kind'], x = 0, y = 0): DNode => ({ name, kind, x, y });
 
@@ -39,6 +39,19 @@ test('an arrow means what its ends are', () => {
 test('arrows end on the outlines', () => {
   assert.deepEqual(boundary(node('x', 'observed'), 100, 0), [38, 0]);
   assert.deepEqual(boundary(node('f', 'latent'), 0, 100), [0, 30]);
-  const r = route(node('x', 'observed'), node('y', 'observed', 200, 0), 'regression', { x0: 0, y0: 0, x1: 200, y1: 0 });
-  assert.deepEqual([r.d, r.lx], ['M38,0 L162,0', 100]);
+  const [r] = routes([node('x', 'observed'), node('y', 'observed', 200, 0)], [{ edge: { from: 'x', to: 'y', kind: 'regression' }, label: '' }]);
+  assert.deepEqual([pathOf(r!), r!.label], ['M38,0 L162,0', [100, 0]]);
+});
+
+test('the lines and labels are those the engine draws', () => {
+  // As the_editor_draws_the_same_lines in crates/prism-sem-engine/src/analysis/sem/diagram.rs has them.
+  const nodes = [node('start', 'latent', 470, 305), node('growth', 'latent', 470, 455), ...[316, 380, 444].map((y, k) => node(`score_${k + 1}`, 'observed', 670, y)), node('hours', 'observed', 230, 380)];
+  const edges: DEdge[] = [
+    ...['start', 'growth'].flatMap((from) => [1, 2, 3].map((k): DEdge => ({ from, to: `score_${k}`, kind: 'loading' }))),
+    { from: 'hours', to: 'start', kind: 'regression' },
+    { from: 'hours', to: 'growth', kind: 'regression' },
+    { from: 'start', to: 'growth', kind: 'covariance' },
+  ];
+  const labels = routes(nodes, edges.map((edge) => ({ edge, label: '.50' }))).map((r) => r!.label.map(Math.round));
+  assert.deepEqual(labels, [[577, 311], [573, 344], [562, 369], [562, 391], [573, 416], [577, 449], [346, 344], [346, 416], [396, 380]]);
 });

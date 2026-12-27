@@ -19,6 +19,8 @@ export interface VariableInfo {
 }
 
 export interface DataInfo {
+  /** Changes whenever the values do. */
+  version: string;
   kind: 'cases' | 'matrix';
   source: string;
   sheet: string | null;
@@ -35,7 +37,11 @@ export interface ProjectState {
   path: string | null;
   dirty: boolean;
   data: DataInfo | null;
-  models: { id: number; name: string; status: Status }[];
+  /** The last change to the data can be taken back, or made again. */
+  can_undo_data: boolean;
+  can_redo_data: boolean;
+  /** `empty`: nothing has been drawn or typed in it yet. */
+  models: { id: number; name: string; status: Status; empty: boolean }[];
 }
 
 export interface Options {

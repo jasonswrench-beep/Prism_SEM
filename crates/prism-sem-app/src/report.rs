@@ -159,21 +159,96 @@ fn html_runs(runs: &[Run]) -> String {
         .collect()
 }
 
+/// How wide a character of Times New Roman is, in thousandths of the size of the type.
+fn char_width(c: char) -> usize {
+    match c {
+        'i' | 'j' | 'l' | 't' | '/' => 278,
+        '.' | ',' | ' ' | '\u{a0}' => 250,
+        'f' | 'r' | 's' | '-' | '(' | ')' | '[' | ']' | '|' | ':' | ';' => 389,
+        'm' => 778,
+        'w' | 'A'..='L' | 'N'..='V' | 'X'..='Z' => 722,
+        '0'..='9' | '_' => 500,
+        '=' | '~' | '<' | '>' | '+' | '−' => 564,
+        'M' | 'W' | '@' | '%' => 944,
+        'a'..='z' => 500,
+        // Greek letters, accents and anything else, with some to spare.
+        _ => 780,
+    }
+}
+
+/// How a table is laid out on the page: the size of its type in points, the width of each column in twentieths of a
+/// point, and whether each column keeps its values on one line.
+struct Fit {
+    points: usize,
+    widths: Vec<usize>,
+    whole: Vec<bool>,
+}
+
+/// The width of a page between its margins, in twentieths of a point.
+const PAGE: usize = 9360;
+/// On each side of a cell.
+const CELL_PAD: usize = 80;
+
+/// Every value on one line, in type of 12 points or, where the table would be wider than the page, as small as 10. When
+/// that isn't enough, the columns of words share what the numbers leave, and break between words.
+fn fit(t: &Table) -> Fit {
+    let wide = |s: &str, points: usize| s.chars().map(char_width).sum::<usize>() * points * 20 / 1000;
+    let columns = t.columns.len();
+    let values = |k: usize| t.rows.iter().filter_map(move |r| r.get(k));
+    let widths = |points: usize| -> Vec<usize> {
+        (0..columns)
+            .map(|k| {
+                // Its longest word, and no more than about two lines.
+                let heading = t.columns[k].split_whitespace().map(|w| wide(w, points)).max().unwrap_or(0).max(wide(&t.columns[k], points) * 11 / 20);
+                let value = values(k).map(|c| wide(&cell_text(c), points)).max().unwrap_or(0);
+                // A little to spare, because Word's own spacing differs.
+                heading.max(value) * 21 / 20 + 2 * CELL_PAD + 20
+            })
+            .collect()
+    };
+    let words: Vec<bool> = (0..columns).map(|k| k == 0 || values(k).any(|c| matches!(c, Cell::Text { text } if text.contains(' ')) && !cell_text(c).starts_with('<'))).collect();
+    for points in [12, 11, 10] {
+        let w = widths(points);
+        if w.iter().sum::<usize>() <= PAGE {
+            return Fit { points, widths: w, whole: vec![true; columns] };
+        }
+    }
+    let mut w = widths(10);
+    let sum = |of: bool, w: &[usize]| w.iter().zip(&words).filter(|x| *x.1 == of).map(|x| x.0).sum::<usize>();
+    let (long, rest) = (sum(true, &w), sum(false, &w));
+    let left = PAGE.saturating_sub(rest).max(1400);
+    for (x, _) in w.iter_mut().zip(&words).filter(|x| *x.1) {
+        *x = *x * left / long.max(1);
+    }
+    Fit { points: 10, widths: w, whole: words.iter().map(|w| !w).collect() }
+}
+
+/// A value that Word keeps on one line. Its spaces don't break, because a pasted cell's own setting may not be kept.
+fn kept(c: &Cell, whole: bool) -> String {
+    let s = cell_text(c);
+    if whole || s.starts_with("< ") { s.replace(' ', "\u{a0}") } else { s }
+}
+
+const FAMILY: &str = "font-family:'Times New Roman',serif";
 const FACE: &str = "font-family:'Times New Roman',serif;font-size:12pt";
 
 /// A table with its styles written on every cell, which is what Word keeps when it is pasted.
 fn html_table(t: &Table, number: usize) -> String {
     let mut s = format!("<p style=\"{FACE};margin:12pt 0 0\"><b>Table {number}</b></p><p style=\"{FACE};margin:0 0 6pt\"><i>{}</i></p>", xml(&t.title));
-    s += "<table style=\"border-collapse:collapse;border-top:1.5pt solid #000;border-bottom:1.5pt solid #000\"><thead><tr>";
+    let f = fit(t);
+    let points = |twips: usize| format!("{:.1}pt", twips as f64 / 20.0);
+    s += &format!("<table style=\"border-collapse:collapse;width:{};border-top:1.5pt solid #000;border-bottom:1.5pt solid #000\"><thead><tr>", points(f.widths.iter().sum()));
     let align = |i: usize| if i == 0 { "left" } else { "center" };
+    let face = format!("{FAMILY};font-size:{}pt", f.points);
     for (i, c) in t.columns.iter().enumerate() {
-        s += &format!("<th style=\"{FACE};font-weight:normal;border-bottom:.75pt solid #000;padding:2pt 6pt;text-align:{}\">{}</th>", align(i), html_runs(&heading_runs(c)));
+        s += &format!("<th style=\"{face};width:{};font-weight:normal;border-bottom:.75pt solid #000;padding:2pt 4pt;text-align:{}\">{}</th>", points(f.widths[i]), align(i), html_runs(&heading_runs(c)));
     }
     s += "</tr></thead><tbody>";
     for row in &t.rows {
         s += "<tr>";
         for (i, c) in row.iter().enumerate() {
-            s += &format!("<td style=\"{FACE};padding:1pt 6pt;text-align:{}\">{}</td>", align(i), xml(&cell_text(c)));
+            let (nowrap, style) = if f.whole[i] { (" nowrap", ";white-space:nowrap") } else { ("", "") };
+            s += &format!("<td{nowrap} style=\"{face};width:{};padding:1pt 4pt;text-align:{}{style}\">{}</td>", points(f.widths[i]), align(i), xml(&kept(c, f.whole[i])));
         }
         s += "</tr>";
     }
@@ -216,6 +291,15 @@ fn xml(s: &str) -> String {
 }
 
 fn w_runs(runs: &[Run], bold: bool) -> String {
+    w_text(runs, bold, 12)
+}
+
+/// In type of another size than the document's 12 points.
+fn w_sized(runs: &[Run], points: usize) -> String {
+    w_text(runs, false, points)
+}
+
+fn w_text(runs: &[Run], bold: bool, points: usize) -> String {
     runs.iter()
         .map(|r| {
             let mut rpr = String::new();
@@ -224,6 +308,9 @@ fn w_runs(runs: &[Run], bold: bool) -> String {
             }
             if r.italic {
                 rpr += "<w:i/>";
+            }
+            if points != 12 {
+                rpr += &format!("<w:sz w:val=\"{0}\"/><w:szCs w:val=\"{0}\"/>", 2 * points);
             }
             if r.sub {
                 rpr += "<w:vertAlign w:val=\"subscript\"/>";
@@ -245,28 +332,9 @@ fn w_para(style: Option<&str>, body: &str) -> String {
     }
 }
 
-/// Column widths in twentieths of a point: wide enough for every value on one line and for the longest word of each
-/// heading, and scaled down only when the table would be wider than the page.
-fn widths(t: &Table) -> Vec<usize> {
-    let of = |chars: usize| (chars * 118 + 200).clamp(700, 3800);
-    let mut w: Vec<usize> = (0..t.columns.len())
-        .map(|k| {
-            // Its longest word, and no more than about two lines.
-            let heading = t.columns[k].split_whitespace().map(|x| x.chars().count() + 1).max().unwrap_or(0).max(t.columns[k].chars().count() / 2);
-            let value = t.rows.iter().filter_map(|r| r.get(k)).map(|c| cell_text(c).chars().count()).max().unwrap_or(0);
-            of(heading.max(value))
-        })
-        .collect();
-    let total: usize = w.iter().sum();
-    if total > 9360 {
-        w.iter_mut().for_each(|x| *x = *x * 9360 / total);
-    }
-    w
-}
-
-fn w_cell(content: &str, center: bool, borders: &str, width: usize) -> String {
+fn w_cell(content: &str, center: bool, more: &str, width: usize) -> String {
     let jc = if center { "<w:jc w:val=\"center\"/>" } else { "" };
-    format!("<w:tc><w:tcPr><w:tcW w:w=\"{width}\" w:type=\"dxa\"/>{borders}</w:tcPr><w:p><w:pPr><w:pStyle w:val=\"TableText\"/>{jc}</w:pPr>{content}</w:p></w:tc>")
+    format!("<w:tc><w:tcPr><w:tcW w:w=\"{width}\" w:type=\"dxa\"/>{more}</w:tcPr><w:p><w:pPr><w:pStyle w:val=\"TableText\"/>{jc}</w:pPr>{content}</w:p></w:tc>")
 }
 
 fn w_table(t: &Table, number: usize) -> String {
@@ -274,12 +342,13 @@ fn w_table(t: &Table, number: usize) -> String {
     s += &w_para(Some("TableTitle"), &w_runs(&[Run { text: t.title.clone(), italic: true, sub: false }], false));
     let line = |side: &str, sz: u32| format!("<w:{side} w:val=\"single\" w:sz=\"{sz}\" w:space=\"0\" w:color=\"000000\"/>");
     s += &format!(
-        "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>{}{}</w:tblBorders><w:tblLayout w:type=\"autofit\"/><w:tblCellMar><w:left w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"80\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook w:val=\"0020\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>",
+        "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>{}{}</w:tblBorders><w:tblLayout w:type=\"autofit\"/><w:tblCellMar><w:left w:w=\"{CELL_PAD}\" w:type=\"dxa\"/><w:right w:w=\"{CELL_PAD}\" w:type=\"dxa\"/></w:tblCellMar><w:tblLook w:val=\"0020\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>",
         line("top", 12),
         line("bottom", 12)
     );
-    let widths = widths(t);
-    for w in &widths {
+    let f = fit(t);
+    let widths = &f.widths;
+    for w in widths {
         s += &format!("<w:gridCol w:w=\"{w}\"/>");
     }
     s += "</w:tblGrid>";
@@ -287,13 +356,13 @@ fn w_table(t: &Table, number: usize) -> String {
     let under = format!("<w:tcBorders>{}</w:tcBorders>", line("bottom", 6));
     s += "<w:tr><w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>";
     for (i, c) in t.columns.iter().enumerate() {
-        s += &w_cell(&w_runs(&heading_runs(c), false), i > 0, &under, widths[i]);
+        s += &w_cell(&w_sized(&heading_runs(c), f.points), i > 0, &under, widths[i]);
     }
     s += "</w:tr>";
     for row in &t.rows {
         s += "<w:tr><w:trPr><w:cantSplit/></w:trPr>";
         for (i, c) in row.iter().enumerate() {
-            s += &w_cell(&w_runs(&plain(&cell_text(c)), false), i > 0, "", widths[i]);
+            s += &w_cell(&w_sized(&plain(&kept(c, f.whole[i])), f.points), i > 0, if f.whole[i] { "<w:noWrap/>" } else { "" }, widths[i]);
         }
         s += "</w:tr>";
     }

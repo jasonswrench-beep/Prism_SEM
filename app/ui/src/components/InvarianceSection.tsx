@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '../context';
 import { call } from '../bridge';
 import { copyRich } from '../files';
-import { bare, italics, num, pText } from '../format';
+import { bare, italics, num, pText, series } from '../format';
 import type { Invariance } from '../types';
 import { equalWords, GroupSelect } from './Groups';
 import { Icon } from './Icon';
@@ -36,6 +36,15 @@ export function inPlainWords(name: string): string {
   m = /^(\S+) ~~ (\S+)$/.exec(name);
   if (m) return m[1] === m[2] ? `the residual variance of ${m[1]}` : `the covariance of ${m[1]} and ${m[2]}`;
   return name;
+}
+
+/** What a parameter is one of, as the steps name what they hold equal. */
+export function kindOf(name: string): string {
+  if (name.includes('=~')) return 'loadings';
+  if (name.includes('~1')) return 'intercepts';
+  if (name.includes('| t')) return 'thresholds';
+  const m = /^(\S+) ~~ (\S+)$/.exec(name);
+  return m && m[1] === m[2] ? 'residuals' : '';
 }
 
 export function InvarianceSection({ onModel }: { onModel: () => void }) {
@@ -155,6 +164,7 @@ export function InvarianceSection({ onModel }: { onModel: () => void }) {
               const about = STEPS[s.id];
               const v = s.verdict ? VERDICTS[s.verdict] : null;
               const at = `step.${s.k}`;
+              const free = r.partial.filter((p) => equalAt(s.id).includes(kindOf(p)));
               return (
                 <li key={s.id} className={v ? (v.ok ? 'ok' : 'review') : undefined}>
                   <h3>
@@ -162,12 +172,14 @@ export function InvarianceSection({ onModel }: { onModel: () => void }) {
                     {v && (
                       <span className="verdict">
                         <Icon name={v.ok ? 'check' : 'warn'} /> {v.word}
+                        {free.length > 0 && `, with ${free.length} left free`}
                       </span>
                     )}
                   </h3>
                   <p>
                     {about.asks} {(!v || v.ok) && about.then}
                   </p>
+                  {free.length > 0 && <p>Partial invariance: {series(free.map(inPlainWords))} {free.length === 1 ? 'is' : 'are'} not held equal.</p>}
                   {v ? (
                     <p className="muted">
                       Δχ²({n(`${at}.ddf`)}) = {num(n(`${at}.dchisq`))}, {pText(n(`${at}.p`))}; CFI changes by {bare(n(`${at}.dcfi`), 3)}, RMSEA by {bare(n(`${at}.drmsea`), 3)}. {v.why}

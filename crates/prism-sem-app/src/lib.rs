@@ -7,6 +7,7 @@
 //! the window can be used meanwhile.
 
 mod builders;
+mod files;
 pub mod figures;
 pub mod models;
 pub mod project;
@@ -28,6 +29,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use builders::Builder;
+use files::Held;
 use models::{Model, Options, Stored};
 use project::{Data, Layout, Loaded, Project, Source, EXTENSION};
 use recovery::Recovery;
@@ -38,6 +40,13 @@ type Answer = Result<Value, String>;
 pub struct Session {
     project: Project,
     path: Option<PathBuf>,
+    /// What was in the project's file when it was last read or written here.
+    disk: Option<String>,
+    /// Says to other windows that the project is open in this one.
+    held: Option<Held>,
+    /// The data before each change to them, and those that were undone.
+    data_undo: Vec<Loaded>,
+    data_redo: Vec<Loaded>,
     dirty: bool,
     /// Counts changes, so the recovery copy is written only when there is something new.
     edits: u64,
@@ -117,7 +126,7 @@ fn estimate(m: &Model, d: &Loaded) -> Result<Stored, String> {
     let mut bundle = bundle.map_err(|e| e.to_string())?;
     // The diagram is drawn when it is shown, with the variables where they are then.
     bundle.charts.clear();
-    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), ordered: m.ordered(d), bundle })
+    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), ordered: m.ordered(d), borrowed: false, bundle })
 }
 
 fn invariance(m: &Model, d: &Loaded) -> Result<Stored, String> {
@@ -127,7 +136,7 @@ fn invariance(m: &Model, d: &Loaded) -> Result<Stored, String> {
     if job.cancelled() {
         return Err("The test was stopped.".into());
     }
-    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), ordered: m.ordered(d), bundle: bundle.map_err(|e| e.to_string())? })
+    Ok(Stored { text: m.text.clone(), options: m.options.clone(), data: d.fingerprint.clone(), ordered: m.ordered(d), borrowed: false, bundle: bundle.map_err(|e| e.to_string())? })
 }
 
 impl Session {
@@ -144,9 +153,46 @@ impl Session {
     fn replace(&mut self, project: Project, path: Option<PathBuf>) {
         self.clear_recovery();
         self.project = project;
+        self.disk = path.as_deref().and_then(files::on_disk);
         self.path = path;
+        self.hold();
+        self.data_undo.clear();
+        self.data_redo.clear();
         self.dirty = false;
         self.edits += 1;
+    }
+
+    /// Lets go of the last project's file, and says that this one's is open here.
+    fn hold(&mut self) {
+        self.held = None;
+        self.held = self.recovery.as_ref().zip(self.path.as_ref()).and_then(|(r, p)| files::hold(&r.dir, p));
+    }
+
+    /// Whether another window has this project open.
+    fn open_elsewhere(&mut self, path: &Path) -> bool {
+        // This window's own share doesn't count.
+        self.held = None;
+        let answer = self.recovery.as_ref().is_some_and(|r| files::is_held(&r.dir, path));
+        self.hold();
+        answer
+    }
+
+    /// Whether saving to `path` would write over something saved there since this project was read or written. A file
+    /// that is gone, or another one that the person chose to replace, is not that.
+    fn changed_on_disk(&self, path: &Path) -> bool {
+        let own = self.path.as_ref().is_some_and(|p| files::same_file(p, path));
+        own && files::on_disk(path).is_some_and(|now| self.disk.as_ref().is_some_and(|then| *then != now))
+    }
+
+    /// Keeps the data as they are now, to go back to.
+    fn remember_data(&mut self) {
+        const STEPS: usize = 5;
+        const CELLS: usize = 20_000_000;
+        self.data_redo.clear();
+        self.data_undo.extend(self.project.data.clone());
+        while self.data_undo.len() > STEPS || (self.data_undo.len() > 1 && self.data_undo.iter().map(Loaded::cells).sum::<usize>() > CELLS) {
+            self.data_undo.remove(0);
+        }
     }
 
     fn name(&self) -> String {
@@ -161,7 +207,8 @@ impl Session {
         let data = self.project.data.as_ref();
         json!({
             "name": self.name(), "path": self.path, "dirty": self.dirty, "data": data.map(Loaded::summary),
-            "models": self.project.models.iter().map(|m| json!({ "id": m.id, "name": m.name, "status": m.status(data) })).collect::<Vec<_>>(),
+            "can_undo_data": !self.data_undo.is_empty(), "can_redo_data": !self.data_redo.is_empty(),
+            "models": self.project.models.iter().map(|m| json!({ "id": m.id, "name": m.name, "status": m.status(data), "empty": m.is_empty() })).collect::<Vec<_>>(),
         })
     }
 
@@ -201,6 +248,7 @@ impl Session {
             "discard_changes" => {
                 self.dirty = false;
                 self.clear_recovery();
+                self.held = None;
                 return Ok(Value::Null);
             }
             "recovery_list" => return Ok(json!(self.recovery_list())),
@@ -233,12 +281,20 @@ impl Session {
                 let bytes = std::fs::read(&a.path).map_err(|e| format!("The project could not be opened: {e}"))?;
                 let p = Project::from_bytes(&bytes)?;
                 self.replace(p, Some(a.path));
+                self.disk = Some(project::fingerprint(&bytes));
                 return self.answer(0);
             }
-            "save_project" => {
+            "open_elsewhere" => {
+                let a: PathArg = parse(args)?;
+                return Ok(json!(self.open_elsewhere(&a.path)));
+            }
+            "changed_on_disk" | "save_project" => {
                 #[derive(Deserialize)]
                 struct A {
                     path: Option<PathBuf>,
+                    /// Write over what another window or program saved there meanwhile.
+                    #[serde(default)]
+                    replace: bool,
                 }
                 let a: A = parse(args)?;
                 let mut path = a.path.or_else(|| self.path.clone()).ok_or("Choose where to save the project.")?;
@@ -247,8 +303,21 @@ impl Session {
                     p.push(format!(".{EXTENSION}"));
                     path = p.into();
                 }
-                project::write_atomic(&path, &self.project.to_bytes()?)?;
+                let changed = self.changed_on_disk(&path);
+                if command == "changed_on_disk" {
+                    return Ok(json!(changed));
+                }
+                if changed && !a.replace {
+                    return Err("The project was not saved: its file was changed by another window or program after it was opened here. Use Save as to keep both.".into());
+                }
+                let bytes = self.project.to_bytes()?;
+                project::write_atomic(&path, &bytes)?;
+                self.disk = Some(project::fingerprint(&bytes));
+                let moved = self.path.as_ref() != Some(&path);
                 self.path = Some(path);
+                if moved || self.held.is_none() {
+                    self.hold();
+                }
                 self.dirty = false;
                 self.clear_recovery();
                 return self.answer(0);
@@ -264,12 +333,17 @@ impl Session {
         self.result_command(command, args)
     }
 
-    fn set_data(&mut self, data: Data, mut source: Source) -> Result<(), String> {
+    /// `again`: the same file as just now, so that what was there before it stays the thing to go back to.
+    fn set_data(&mut self, data: Data, mut source: Source, again: bool) -> Result<(), String> {
         // The same file read again keeps what was marked as ordinal, where the variables are still there.
         if let (None, Some(old)) = (&source.ordinal, self.project.data.as_ref().filter(|d| d.source.name == source.name)) {
             source.ordinal.clone_from(&old.source.ordinal);
         }
-        self.project.data = Some(Loaded::new(data, source)?);
+        let new = Loaded::new(data, source)?;
+        if !again {
+            self.remember_data();
+        }
+        self.project.data = Some(new);
         self.changed();
         Ok(())
     }
@@ -283,6 +357,9 @@ impl Session {
                     path: PathBuf,
                     sheet: Option<String>,
                     options: Option<TextOptions>,
+                    /// Another sheet of the file that was just opened.
+                    #[serde(default)]
+                    again: bool,
                 }
                 let a: A = parse(args)?;
                 let (file, stem) = names(&a.path);
@@ -300,7 +377,7 @@ impl Session {
                     notes.push(format!("{} rows have more or fewer values than there are names. Check that the file was read as you expect.", r.short_rows + r.long_rows));
                 }
                 let others = r.other_sheets.clone();
-                self.set_data(Data::Cases { dataset: ds }, Source { name: file, sheet: r.sheet, notes, ordinal: None })?;
+                self.set_data(Data::Cases { dataset: ds }, Source { name: file, sheet: r.sheet, notes, ordinal: None }, a.again)?;
                 let mut v = self.answer(0)?;
                 v["other_sheets"] = json!(others);
                 v
@@ -343,7 +420,7 @@ impl Session {
                 };
                 let data = matrix::MatrixData { sds: numbers(a.sds, "standard deviations")?, means: numbers(a.means, "means")?, variables, matrix: m, n: a.n };
                 data.covariance().map_err(|e| e.to_string())?;
-                self.set_data(Data::Matrix { matrix: data }, Source { name: "Entered matrix".into(), ..Source::default() })?;
+                self.set_data(Data::Matrix { matrix: data }, Source { name: "Entered matrix".into(), ..Source::default() }, false)?;
                 self.answer(0)?
             }
             "data_page" => {
@@ -361,8 +438,19 @@ impl Session {
                     variables: Vec<String>,
                 }
                 let a: A = parse(args)?;
-                self.project.data.as_mut().ok_or("Open data first.")?.set_ordinal(&a.variables)?;
+                let mut d = self.project.data.clone().ok_or("Open data first.")?;
+                d.set_ordinal(&a.variables)?;
+                self.remember_data();
+                self.project.data = Some(d);
                 self.changed();
+                self.answer(0)?
+            }
+            "undo_data" | "redo_data" => {
+                let (from, to) = if command == "undo_data" { (&mut self.data_undo, &mut self.data_redo) } else { (&mut self.data_redo, &mut self.data_undo) };
+                if let Some(d) = from.pop() {
+                    to.extend(self.project.data.replace(d));
+                    self.changed();
+                }
                 self.answer(0)?
             }
             "set_missing" => {
@@ -379,7 +467,7 @@ impl Session {
                 for name in a.variables.unwrap_or_else(|| d.numeric()) {
                     ds.variable_mut(&name).map_err(|e| e.to_string())?.missing_values.clone_from(&a.codes);
                 }
-                self.set_data(Data::Cases { dataset: ds }, d.source)?;
+                self.set_data(Data::Cases { dataset: ds }, d.source, false)?;
                 self.answer(0)?
             }
             _ => return Ok(None),
@@ -530,7 +618,7 @@ impl Session {
 
     fn stored(&self, id: u32) -> Result<(&Model, &Stored), String> {
         let m = self.project.models.iter().find(|m| m.id == id).ok_or("That model is no longer in the project.")?;
-        m.result.as_ref().map(|r| (m, r)).ok_or_else(|| format!("{} has not been estimated yet.", m.name))
+        m.result.as_ref().filter(|_| m.status(self.project.data.as_ref()) != "none").map(|r| (m, r)).ok_or_else(|| format!("{} has not been estimated yet.", m.name))
     }
 
     fn compared(&self, ids: &[u32]) -> Result<prism_sem_engine::ResultBundle, String> {
@@ -592,7 +680,7 @@ impl Session {
             "invariance" => {
                 let a: Id = parse(args)?;
                 let m = self.project.models.iter().find(|m| m.id == a.id).ok_or("That model is no longer in the project.")?;
-                Ok(m.invariance.as_ref().map_or(Value::Null, |r| json!({ "id": m.id, "status": m.invariance_status(data), "bundle": shown(&r.bundle), "paragraph": paragraph(&r.bundle), "method": models::method(&Options { group: None, bootstrap: 0, ..r.options.clone() }), "cases": report::cases_line(&r.bundle), "partial": r.options.group_partial })))
+                Ok(m.invariance.as_ref().filter(|_| m.invariance_status(data) != "none").map_or(Value::Null, |r| json!({ "id": m.id, "status": m.invariance_status(data), "bundle": shown(&r.bundle), "paragraph": paragraph(&r.bundle), "method": models::method(&Options { group: None, bootstrap: 0, ..r.options.clone() }), "cases": report::cases_line(&r.bundle), "partial": r.options.group_partial })))
             }
             "compare" => {
                 #[derive(Deserialize)]
@@ -645,7 +733,7 @@ impl Session {
                     items.push(report::Item { title: m.name.clone(), bundle: &r.bundle, paragraph: if a.paragraph { paragraph(&r.bundle) } else { None }, stale: m.status(data) != "current", figures, tables: a.tables.as_deref(), checks: a.checks, method: a.method });
                 }
                 for m in a.ids.iter().filter_map(|id| self.project.models.iter().find(|m| m.id == *id)).filter(|_| !a.invariance.is_empty()) {
-                    let Some(r) = &m.invariance else { continue };
+                    let Some(r) = m.invariance.as_ref().filter(|_| m.invariance_status(data) != "none") else { continue };
                     let own = a.invariance.iter().any(|t| t == "paragraph");
                     items.push(report::Item { title: format!("{}: Measurement invariance", m.name), bundle: &r.bundle, paragraph: if own { paragraph(&r.bundle) } else { None }, stale: m.invariance_status(data) != "current", figures: Vec::new(), tables: Some(&a.invariance), checks: a.checks, method: a.method });
                 }

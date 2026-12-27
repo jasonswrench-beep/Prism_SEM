@@ -397,6 +397,16 @@ kbd {
 .scroll {
   overflow: auto;
 }
+/* What is placed by position inside these scrolls with them, rather than stretching the whole window. */
+.scroll,
+.grid,
+.tablebox,
+.helptext,
+.paths,
+.ticks,
+.dialog {
+  position: relative;
+}
 aside.card > * + *,
 .card.pad > * + * {
   margin-top: 10px;
@@ -886,7 +896,7 @@ progress {
 }
 .paperbox svg {
   display: block;
-  font: 14px Arial, Helvetica, 'Liberation Sans', sans-serif;
+  font-size: 14px;
   touch-action: none;
   user-select: none;
 }
@@ -942,7 +952,7 @@ progress {
   stroke-width: 1.4;
 }
 .node text,
-.edge text {
+.edgelabel text {
   fill: var(--ink);
   text-anchor: middle;
   pointer-events: none;
@@ -986,7 +996,10 @@ progress {
   stroke: var(--ink);
   stroke-width: 1.4;
 }
-.edge rect {
+.edgelabel {
+  cursor: pointer;
+}
+.edgelabel rect {
   fill: #fff;
 }
 .edge:hover .line,
@@ -1120,6 +1133,10 @@ table.apa {
 .apa tbody th {
   font-weight: 400;
 }
+.longnames tbody th {
+  min-width: 220px;
+  white-space: normal;
+}
 .apa th:first-child,
 .apa .w,
 .apa.left th,
@@ -1153,12 +1170,13 @@ table.apa {
   grid-template-columns: minmax(0, 1.15fr) minmax(390px, 1fr);
 }
 .tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, auto));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 0;
 }
 .tile {
+  flex: 1 1 auto;
   padding: 9px 12px;
   border-radius: 9px;
   background: var(--wash);
@@ -1172,6 +1190,13 @@ table.apa {
   font-size: 16px;
   font-weight: 700;
   white-space: nowrap;
+}
+.paperbox svg,
+.figure svg {
+  /* A figure that is exported says Arial. On the screen it is in the program's own font, and drawn smaller than its size:
+     without this, Windows fits each letter to whole pixels, which looks jagged. */
+  font-family: 'Inter Variable', Inter, 'Segoe UI', system-ui, sans-serif;
+  text-rendering: geometricPrecision;
 }
 .figure svg {
   display: block;

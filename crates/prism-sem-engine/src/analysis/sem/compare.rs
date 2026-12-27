@@ -37,6 +37,31 @@ fn refit(data: &Dataset, b: &ResultBundle) -> Option<Again> {
     Some(Again { chisq: c.m.chisq, theta: c.fit.theta, model: c.model, samples: pr.ordinal? })
 }
 
+/// Why the χ² of these models can't be compared, in words that name the difference.
+fn difference(models: &[&(String, &ResultBundle)]) -> &'static str {
+    let differ = |of: &dyn Fn(&ResultBundle) -> String| models.iter().any(|m| of(m.1) != of(models[0].1));
+    let group = |b: &ResultBundle| b.settings.get("group").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+    // The observed covariances list the variables a model was fitted to.
+    let variables = |b: &ResultBundle| {
+        let mut v: Vec<String> = b.tables.iter().find(|t| t.id == "observed" || t.id == "observed.1").map_or(Vec::new(), |t| t.rows.iter().map(|r| format!("{:?}", r.first())).collect());
+        v.sort();
+        v.join(" ")
+    };
+    if differ(&variables) {
+        "These models were not fitted to the same variables"
+    } else if differ(&|b| b.cases.analyzed.to_string()) {
+        "These models were not fitted to the same cases"
+    } else if differ(&group) {
+        if models.iter().any(|m| group(m.1).is_empty()) {
+            "Some of these models are fitted to the groups and others to all the cases together"
+        } else {
+            "These models are fitted to different groups"
+        }
+    } else {
+        "These models were not fitted to the same data in the same way"
+    }
+}
+
 pub const COMPARE: &str = "sem_compare";
 
 /// Compares fitted models, from the least to the most restricted. `models` are their names and results. The difference
@@ -77,7 +102,7 @@ pub fn run(models: &[(String, &ResultBundle)], data: Option<&Dataset>) -> Result
         rows.push(vec![text(name.clone()), num(v[2], 2), num(v[1], 0), small(v[3]), small(v[4]), small(v[5]), small(v[6]), num(v[7], 1), num(v[8], 1)]);
     }
     set(&mut b, "models", sorted.len() as f64);
-    let mut notes = vec![if one_data { if least_squares { "Weighted least squares has no likelihood, so there is no AIC or BIC.".to_string() } else { "Lower AIC and BIC are better.".to_string() } } else { "These models were not fitted to the same variables and cases, so their χ², AIC and BIC can't be compared.".into() }];
+    let mut notes = vec![if one_data { if least_squares { "Weighted least squares has no likelihood, so there is no AIC or BIC.".to_string() } else { "Lower AIC and BIC are better.".to_string() } } else { format!("{}, so their χ²{} can't be compared.", difference(&sorted), if least_squares { "" } else { ", AIC and BIC" }) }];
     if scaled {
         notes.push(if least_squares { "χ², CFI, TLI and RMSEA are the scaled ones." } else { "χ² is the scaled test; CFI, TLI and RMSEA are the robust ones." }.into());
     }

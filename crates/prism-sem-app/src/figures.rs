@@ -42,7 +42,7 @@ pub fn of(text: &str, layout: &Layout, r: &ResultBundle, standardized: bool, gro
         .iter()
         .filter_map(|e| {
             let back = format!("{} ~~ {}", e.to, e.from);
-            let v = values.get(&e.param()).or_else(|| values.get(&back).filter(|_| e.kind == EdgeKind::Covariance))?;
+            let v = values.get(&e.param()).or_else(|| values.get(&back).filter(|_| e.kind == EdgeKind::Covariance)).filter(|v| v.is_finite())?;
             Some((e.param(), show(*v)))
         })
         .collect();

@@ -87,7 +87,7 @@ fn categories(ds: &Dataset, k: usize) -> Option<(usize, bool)> {
 }
 
 /// FNV-1a: the same on every computer and in every version, which the standard library's hash is not.
-fn fingerprint(bytes: &[u8]) -> String {
+pub fn fingerprint(bytes: &[u8]) -> String {
     let h = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
     format!("{h:016x}")
 }
@@ -112,6 +112,14 @@ impl Loaded {
             Data::Matrix { .. } => Vec::new(),
         };
         Ok(Loaded { categories, fingerprint: fingerprint(&bytes), data: Arc::new(data), source, missing })
+    }
+
+    /// Roughly how much memory the data take, in values.
+    pub fn cells(&self) -> usize {
+        match &*self.data {
+            Data::Cases { dataset } => dataset.n_rows() * dataset.variables.len(),
+            Data::Matrix { matrix } => matrix.variables.len().pow(2),
+        }
     }
 
     /// The variables a model may use.
@@ -156,7 +164,7 @@ impl Loaded {
     }
 
     pub fn summary(&self) -> Value {
-        let common = json!({ "source": self.source.name, "sheet": self.source.sheet, "notes": self.source.notes });
+        let common = json!({ "version": self.fingerprint, "source": self.source.name, "sheet": self.source.sheet, "notes": self.source.notes });
         let mut v = match &*self.data {
             Data::Cases { dataset } => {
                 let ordinal = self.ordinal();
