@@ -1,0 +1,648 @@
+[
+ {
+  "id": "cfa_one",
+  "kind": "one-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3"
+  }
+ },
+ {
+  "id": "cfa_one_four",
+  "kind": "one-factor CFA",
+  "data": "waves.csv",
+  "spec": {
+   "model": "t1 =~ a1 + a2 + a3 + a4"
+  }
+ },
+ {
+  "id": "cfa_two",
+  "kind": "multi-factor CFA",
+  "data": "skewed.csv",
+  "spec": {
+   "model": "u =~ u1 + u2 + u3\nv =~ v1 + v2 + v3"
+  }
+ },
+ {
+  "id": "cfa_three",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9"
+  }
+ },
+ {
+  "id": "cfa_std_lv",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "std_lv": true
+  }
+ },
+ {
+  "id": "cfa_means",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "meanstructure": true
+  }
+ },
+ {
+  "id": "cfa_residual_covariance",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nw1 ~~ w4"
+  }
+ },
+ {
+  "id": "cfa_cross_loading",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nvisual =~ w9"
+  }
+ },
+ {
+  "id": "cfa_equal_loadings",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ l*w1 + l*w2 + l*w3\nverbal =~ w4 + w5 + w6",
+   "std_lv": true
+  }
+ },
+ {
+  "id": "cfa_label_on_marker",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ l*w1 + l*w2 + l*w3\nvisual ~~ 1*visual\nverbal =~ w4 + w5 + w6"
+  }
+ },
+ {
+  "id": "cfa_orthogonal",
+  "kind": "multi-factor CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nvisual ~~ 0*verbal + 0*speed\nverbal ~~ 0*speed"
+  }
+ },
+ {
+  "id": "higher_order",
+  "kind": "higher-order CFA",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\ng =~ visual + verbal + speed"
+  }
+ },
+ {
+  "id": "bifactor",
+  "kind": "bifactor CFA",
+  "data": "bifactor.csv",
+  "spec": {
+   "model": "g =~ i1 + i2 + i3 + i4 + i5 + i6 + i7 + i8 + i9\nh1 =~ i1 + i2 + i3\nh2 =~ i4 + i5 + i6\nh3 =~ i7 + i8 + i9\ng ~~ 0*h1 + 0*h2 + 0*h3\nh1 ~~ 0*h2 + 0*h3\nh2 ~~ 0*h3",
+   "std_lv": true
+  }
+ },
+ {
+  "id": "path_regression",
+  "kind": "path model",
+  "data": "paths.csv",
+  "spec": {
+   "model": "y ~ x + w + m"
+  }
+ },
+ {
+  "id": "path_mediation",
+  "kind": "path model",
+  "data": "paths.csv",
+  "spec": {
+   "model": "m ~ a*x + w\ny ~ b*m + c*x\nq ~ w + m\nab := a*b\ntotal := c + a*b"
+  }
+ },
+ {
+  "id": "path_free_x",
+  "kind": "path model",
+  "data": "paths.csv",
+  "spec": {
+   "model": "m ~ a*x + w\ny ~ b*m + c*x\nq ~ w + m\nab := a*b\ntotal := c + a*b",
+   "fixed_x": false
+  }
+ },
+ {
+  "id": "path_chain",
+  "kind": "path model",
+  "data": "paths.csv",
+  "spec": {
+   "model": "m ~ x\ny ~ m\nq ~ y"
+  }
+ },
+ {
+  "id": "full_wave",
+  "kind": "full model",
+  "data": "waves.csv",
+  "spec": {
+   "model": "support =~ sup1 + sup2 + sup3\nt1 =~ a1 + a2 + a3 + a4\nt2 =~ b1 + b2 + b3 + b4\nt1 ~ p1*support\nt2 ~ p2*support + p3*t1\na1 ~~ b1\na2 ~~ b2\na3 ~~ b3\na4 ~~ b4\nindirect := p1*p3\ntotal := p2 + p1*p3"
+  }
+ },
+ {
+  "id": "full_wave_equal",
+  "kind": "full model",
+  "data": "waves.csv",
+  "spec": {
+   "model": "support =~ sup1 + sup2 + sup3\nt1 =~ a1 + l2*a2 + l3*a3 + l4*a4\nt2 =~ b1 + l2*b2 + l3*b3 + l4*b4\nt1 ~ p1*support\nt2 ~ p2*support + p3*t1\na1 ~~ b1\na2 ~~ b2\na3 ~~ b3\na4 ~~ b4\nindirect := p1*p3\ntotal := p2 + p1*p3"
+  }
+ },
+ {
+  "id": "full_structural",
+  "kind": "full model",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nverbal ~ visual\nspeed ~ visual + verbal"
+  }
+ },
+ {
+  "id": "full_predictor",
+  "kind": "full model",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nvisual + verbal + speed ~ age"
+  }
+ },
+ {
+  "id": "robust_mlm",
+  "kind": "robust ML",
+  "data": "skewed.csv",
+  "spec": {
+   "model": "u =~ u1 + u2 + u3\nv =~ v1 + v2 + v3",
+   "estimator": "mlm"
+  }
+ },
+ {
+  "id": "robust_mlr",
+  "kind": "robust ML",
+  "data": "skewed.csv",
+  "spec": {
+   "model": "u =~ u1 + u2 + u3\nv =~ v1 + v2 + v3",
+   "estimator": "mlr"
+  }
+ },
+ {
+  "id": "robust_mlr_full",
+  "kind": "robust ML",
+  "data": "waves.csv",
+  "spec": {
+   "model": "support =~ sup1 + sup2 + sup3\nt1 =~ a1 + a2 + a3 + a4\nt2 =~ b1 + b2 + b3 + b4\nt1 ~ p1*support\nt2 ~ p2*support + p3*t1\na1 ~~ b1\na2 ~~ b2\na3 ~~ b3\na4 ~~ b4\nindirect := p1*p3\ntotal := p2 + p1*p3",
+   "estimator": "mlr"
+  }
+ },
+ {
+  "id": "robust_mlr_path",
+  "kind": "robust ML",
+  "data": "paths.csv",
+  "spec": {
+   "model": "m ~ a*x + w\ny ~ b*m + c*x\nq ~ w + m\nab := a*b\ntotal := c + a*b",
+   "estimator": "mlr"
+  }
+ },
+ {
+  "id": "robust_mlm_path",
+  "kind": "robust ML",
+  "data": "paths.csv",
+  "spec": {
+   "model": "m ~ a*x + w\ny ~ b*m + c*x\nq ~ w + m\nab := a*b\ntotal := c + a*b",
+   "estimator": "mlm"
+  }
+ },
+ {
+  "id": "fiml",
+  "kind": "missing data",
+  "data": "factors_missing.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "missing": "fiml"
+  }
+ },
+ {
+  "id": "fiml_mlr",
+  "kind": "missing data",
+  "data": "factors_missing.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "missing": "fiml",
+   "estimator": "mlr"
+  }
+ },
+ {
+  "id": "fiml_predictor",
+  "kind": "missing data",
+  "data": "factors_missing.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nvisual + verbal + speed ~ age",
+   "missing": "fiml"
+  }
+ },
+ {
+  "id": "fiml_groups",
+  "kind": "missing data",
+  "data": "factors_missing.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "missing": "fiml",
+   "group": "site"
+  }
+ },
+ {
+  "id": "group_configural",
+  "kind": "multigroup",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "group": "site"
+  }
+ },
+ {
+  "id": "group_metric",
+  "kind": "multigroup",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "group": "site",
+   "group_equal": [
+    "loadings"
+   ]
+  }
+ },
+ {
+  "id": "group_scalar",
+  "kind": "multigroup",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "group": "site",
+   "group_equal": [
+    "loadings",
+    "intercepts"
+   ]
+  }
+ },
+ {
+  "id": "group_strict",
+  "kind": "multigroup",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "group": "site",
+   "group_equal": [
+    "loadings",
+    "intercepts",
+    "residuals"
+   ]
+  }
+ },
+ {
+  "id": "group_partial",
+  "kind": "multigroup",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "group": "site",
+   "group_equal": [
+    "loadings",
+    "intercepts"
+   ],
+   "group_partial": [
+    "w3 ~1"
+   ]
+  }
+ },
+ {
+  "id": "group_scalar_mlr",
+  "kind": "multigroup",
+  "data": "factors.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "group": "site",
+   "group_equal": [
+    "loadings",
+    "intercepts"
+   ],
+   "estimator": "mlr"
+  }
+ },
+ {
+  "id": "group_path",
+  "kind": "multigroup",
+  "data": "factors.csv",
+  "spec": {
+   "model": "w4 ~ c(a1, a2)*w1 + age\ndiff := a1 - a2",
+   "group": "site"
+  }
+ },
+ {
+  "id": "ordinal_one",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "verbal =~ w4 + w5 + w6 + w1",
+   "estimator": "wlsmv"
+  }
+ },
+ {
+  "id": "ordinal_three",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv"
+  }
+ },
+ {
+  "id": "ordinal_structural",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nverbal ~ visual\nspeed ~ verbal",
+   "estimator": "wlsmv"
+  }
+ },
+ {
+  "id": "growth",
+  "kind": "latent growth",
+  "data": "growth.csv",
+  "spec": {
+   "model": "i =~ 1*t1 + 1*t2 + 1*t3 + 1*t4\ns =~ 0*t1 + 1*t2 + 2*t3 + 3*t4",
+   "growth": true
+  }
+ },
+ {
+  "id": "growth_predictors",
+  "kind": "latent growth",
+  "data": "growth.csv",
+  "spec": {
+   "model": "i =~ 1*t1 + 1*t2 + 1*t3 + 1*t4\ns =~ 0*t1 + 1*t2 + 2*t3 + 3*t4\ni + s ~ k\nt1 ~ c1\nt2 ~ c2\nt3 ~ c3\nt4 ~ c4",
+   "growth": true
+  }
+ },
+ {
+  "id": "ordinal_mixed",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_predictor",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9\nvisual ~ age\nspeed ~ visual + age",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_mixed_predictor",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9\nvisual ~ age\nspeed ~ a*visual + b*age\nab := a*b",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_mediator",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "w1 ~ age\nw4 ~ w1 + age\nm8 ~ w4 + w1",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ],
+   "parameterization": "theta"
+  }
+ },
+ {
+  "id": "ordinal_binary",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "one =~ b1 + b2 + b3\ntwo =~ b4 + b5 + b6",
+   "estimator": "wlsmv",
+   "std_lv": true
+  }
+ },
+ {
+  "id": "ordinal_configural",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": []
+  }
+ },
+ {
+  "id": "ordinal_thresholds",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_metric",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_scalar",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_strict",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts",
+    "residuals"
+   ],
+   "parameterization": "theta"
+  }
+ },
+ {
+  "id": "ordinal_partial",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nverbal =~ w4 + w5 + w6\nspeed =~ w7 + w8 + w9",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ],
+   "group_partial": [
+    "w3 | t1",
+    "speed =~ w8",
+    "w5 ~1"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_metric_std",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3 + w4",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings"
+   ],
+   "std_lv": true
+  }
+ },
+ {
+  "id": "ordinal_mixed_scalar",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9\nspeed ~ visual + age",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w4",
+    "w5",
+    "w6",
+    "w7",
+    "w8",
+    "w9"
+   ],
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_binary_scalar",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "one =~ b1 + b2 + b3\ntwo =~ b4 + b5 + b6",
+   "estimator": "wlsmv",
+   "group": "site",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
+ },
+ {
+  "id": "ordinal_unequal_groups",
+  "kind": "ordinal data",
+  "data": "factors_ordinal.csv",
+  "spec": {
+   "model": "visual =~ w1 + w2 + w3\nspeed =~ w7 + m8 + m9\nspeed ~ visual + age",
+   "estimator": "wlsmv",
+   "ordered": [
+    "w1",
+    "w2",
+    "w3",
+    "w7"
+   ],
+   "group": "shift",
+   "group_equal": [
+    "thresholds",
+    "loadings",
+    "intercepts"
+   ]
+  }
+ }
+]

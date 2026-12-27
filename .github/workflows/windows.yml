@@ -1,0 +1,74 @@
+# Builds a Windows test installer, installs it on the build machine and tries the installed program there.
+#
+# It isn't signed, and nothing is published: the installer stays on the run's page for two weeks.
+#
+# Windows minutes count double in a private repository, so it runs only when asked (Actions -> Windows test installer ->
+# Run workflow) or when this file changes.
+#
+# Actions are pinned to full commit SHAs; the version is in the comment.
+name: Windows test installer
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/windows.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+
+      - name: Interface libraries
+        run: npm --prefix app/ui ci --no-audit --no-fund
+
+      - name: Build the installer
+        working-directory: app/src-tauri
+        run: |
+          ../ui/node_modules/.bin/tauri build --bundles nsis -- --locked
+          v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          mkdir -p ../../out
+          cp target/release/bundle/nsis/*-setup.exe "../../out/PrismSEM-$v-test-${GITHUB_SHA::7}-windows.exe"
+          cd ../../out && sha256sum *.exe | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Install it and try it
+        shell: pwsh
+        run: ./app/windows/as-user.ps1 -Installer (Get-Item out/*.exe).FullName -Out "$env:GITHUB_WORKSPACE/pictures"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pictures
+          path: pictures/
+          retention-days: 14
+
+      # Last, because they take the longest and rarely fail only here.
+      - name: Tests
+        run: |
+          cargo test --release --locked
+          npm --prefix app/ui test
