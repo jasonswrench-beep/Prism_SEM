@@ -16,17 +16,31 @@ let lastPath: string | null = null;
 let setDialog: (d: Dialog) => void = () => {};
 
 export function useOpenData() {
-  const { act, askPath, go } = useApp();
+  const { state, act, ask, askPath, go, say } = useApp();
+  const old = state.data?.source;
+  const models = state.models.filter((m) => !m.empty).length;
+  /** The models stay when the data are replaced, but their results no longer belong to them. */
+  const mayReplace = useCallback(
+    async (by: string) =>
+      !old ||
+      !models ||
+      !!(await ask('Replace the data in this project?', `${plural(models, 'model')} in this project ${models === 1 ? 'was' : 'were'} made for ${old}. With ${by} instead, their results are out of date, and they can’t use variables that ${by} doesn’t have. Undo on the Data screen brings ${old} back for as long as the project is open. To keep the two apart, start a new project.`, [{ id: 'yes', label: 'Replace the data' }])),
+    [ask, models, old],
+  );
   const openData = useCallback(async () => {
     const path = await pickToOpen(DATA, 'Open data', askPath);
-    if (!path) return;
+    if (!path || !(await mayReplace(path.split(/[\\/]/).pop()!))) return;
     const a = await act('open_data', { path });
     if (!a) return;
     lastPath = path;
     go('data');
+    if (old && models) say(`The data were replaced. Undo brings ${old} back.`);
     if (a.other_sheets?.length) setDialog({ kind: 'sheets', path, sheets: [a.state.data?.sheet ?? '', ...a.other_sheets].filter(Boolean) });
-  }, [act, askPath, go]);
-  return { openData, enterMatrix: () => setDialog({ kind: 'matrix' }) };
+  }, [act, askPath, go, mayReplace, models, old, say]);
+  const enterMatrix = useCallback(async () => {
+    if (await mayReplace('a matrix')) setDialog({ kind: 'matrix' });
+  }, [mayReplace]);
+  return { openData, enterMatrix };
 }
 
 export function DataScreen() {
@@ -60,7 +74,7 @@ export function DataScreen() {
       ) : (
         <main className="body data" data-help={d.kind === 'cases' ? 'data' : 'matrix'}>
           <section className="card gridcard" aria-label="Data">
-            {d.kind === 'cases' ? <Grid key={`${d.source}-${d.sheet}`} data={d} /> : <MatrixView data={d} />}
+            {d.kind === 'cases' ? <Grid key={`${d.source}-${d.sheet}-${d.version}`} data={d} /> : <MatrixView data={d} />}
           </section>
           <aside className="card pad scroll" aria-label="Data check">
             {d.kind === 'cases' ? <DataCheck data={d} onMissing={() => set({ kind: 'missing' })} onOrdinal={() => set({ kind: 'ordinal' })} onReread={lastPath && TEXT_FILE.test(lastPath) && lastPath.endsWith(d.source) ? () => set({ kind: 'import', path: lastPath! }) : undefined} /> : <MatrixCheck data={d} />}

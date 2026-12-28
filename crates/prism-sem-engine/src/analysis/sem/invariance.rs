@@ -54,6 +54,42 @@ const ORDINAL: [Step; 5] = [
     ("strict", "Strict (equal thresholds, loadings, intercepts and residual variances)", &["thresholds", "loadings", "intercepts", "residuals"]),
 ];
 
+/// What kind of thing a parameter is, as a step names what it holds equal, and what to call it.
+fn read(name: &str) -> Option<(&'static str, String)> {
+    let bare: String = name.split_whitespace().collect();
+    if let Some((f, x)) = bare.split_once("=~") {
+        return Some(("loadings", format!("the loading of {x} on {f}")));
+    }
+    if let Some((a, b)) = bare.split_once("~~") {
+        return Some(if a == b { ("residuals", format!("the residual variance of {a}")) } else { ("", format!("the covariance of {a} and {b}")) });
+    }
+    if let Some(x) = bare.strip_suffix("~1") {
+        return Some(("intercepts", format!("the intercept of {x}")));
+    }
+    bare.split_once("|t").map(|(x, k)| ("thresholds", format!("threshold {k} of {x}")))
+}
+
+/// A parameter in words: "the intercept of x3" for "x3 ~1".
+pub fn in_words(name: &str) -> String {
+    read(name).map_or_else(|| name.to_string(), |r| r.1)
+}
+
+/// For the middle of a sentence, leaving the names of variables as they are written.
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
+}
+
+/// A step's label, saying what it doesn't hold equal after all.
+fn label_of(step: &Step, partial: &[String]) -> String {
+    let free: Vec<String> = partial.iter().filter_map(|p| read(p)).filter(|r| step.2.contains(&r.0)).map(|r| r.1).collect();
+    match free.len() {
+        0 => step.1.to_string(),
+        1 | 2 => format!("{}, except {})", step.1.trim_end_matches(')'), crate::apa::series(&free)),
+        n => format!("{}, except {n} left free)", step.1.trim_end_matches(')')),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InvarianceSpec {
     pub model: String,
@@ -114,11 +150,11 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
     // Score tests of each step's equality constraints, and the latent means of the model with equal
     // intercepts (PS-150).
     let mut scores: Vec<(&'static Step, Vec<super::ScoreTest>)> = Vec::new();
-    let mut latent: Option<(&str, Vec<(String, usize, f64, f64)>)> = None;
+    let mut latent: Option<(String, Vec<(String, usize, f64, f64)>)> = None;
     let mut at = 0;
     while at < steps.len() {
         let step = steps[at];
-        let (key, label, equal) = *step;
+        let (key, _, equal) = *step;
         at += 1;
         let s = Spec {
             ordered: spec.ordered.clone(),
@@ -197,7 +233,7 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
                         .filter_map(|q| q.free.map(|k| (q.lhs.clone(), q.group, q.value, c.v[k][k].max(0.0).sqrt())))
                         .collect();
                     if !means.is_empty() {
-                        latent = Some((label, means));
+                        latent = Some((label_of(step, &spec.group_partial), means));
                     }
                 }
             }
@@ -219,7 +255,7 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
         labels.join(", "),
         if ordinal { " Estimation is by weighted least squares (WLSMV) on thresholds and polychoric correlations, in the theta parameterization, with the steps of Wu and Estabrook (2016)." } else { "" },
         if ordinal { "the scaled and shifted χ² difference test (Satorra, 2000; Asparouhov & Muthén, 2010)" } else if robust { "the Satorra-Bentler (2001) scaled χ² difference test" } else { "the χ² difference (likelihood-ratio) test" },
-        if spec.group_partial.is_empty() { String::new() } else { format!(" Left free in every group (partial invariance): {}.", spec.group_partial.join(", ")) },
+        if spec.group_partial.is_empty() { String::new() } else { format!(" Left free in every group (partial invariance): {}.", spec.group_partial.iter().map(|p| in_words(p)).collect::<Vec<_>>().join(", ")) },
         notes.iter().map(|n| format!(" {n}")).collect::<String>(),
     );
     let mut b = common::bundle(INVARIANCE, METHOD_VERSION, format!("Measurement Invariance: {gname}"), serde_json::to_value(spec).expect("a spec always serializes"), accounting.unwrap_or_default(), note);
@@ -239,12 +275,12 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
     let mut rows = Vec::new();
     for (k, s) in fits.iter().enumerate() {
         let key = format!("step.{}", k + 1);
-        set_text(&mut b, format!("{key}.label"), s.step.1);
+        set_text(&mut b, format!("{key}.label"), label_of(s.step, &spec.group_partial));
         set_text(&mut b, format!("{key}.id"), s.step.0);
         for (f, v) in [("chisq", s.chisq), ("shown", s.shown), ("df", s.df), ("cfi", s.cfi), ("rmsea", s.rmsea), ("srmr", s.srmr)] {
             set(&mut b, format!("{key}.{f}"), v);
         }
-        let mut row = vec![text(s.step.1), num(s.shown, 2), num(s.df, 0), text(small(s.cfi)), text(small(s.rmsea)), text(small(s.srmr))];
+        let mut row = vec![text(label_of(s.step, &spec.group_partial)), num(s.shown, 2), num(s.df, 0), text(small(s.cfi)), text(small(s.rmsea)), text(small(s.srmr))];
         let Some((dchisq, ddf, pv)) = s.diff else {
             row.extend([text(""), text(""), text(""), text(""), text("")]);
             rows.push(row);
@@ -273,7 +309,8 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
         footnotes: vec![format!("Each model is compared with the one above it. A common supplement to the χ² difference test (which is sensitive to sample size) is the change in CFI: a drop of more than .010, with an RMSEA increase of more than .015, suggests the added equality constraints do not hold (Chen, 2007).{}", if ordinal { " Those cutoffs were worked out for continuous variables, so give the difference tests more weight here." } else { "" })],
     });
     for (step, tests) in &scores {
-        let (key, label, equal) = **step;
+        let (key, _, equal) = **step;
+        let label = label_of(step, &spec.group_partial);
         // What this step holds equal that the one before did not.
         let earlier: &[&str] = fits.iter().position(|f| f.step.0 == key).filter(|k| *k > 0).map_or(&[], |k| fits[k - 1].step.2);
         let mut sorted: Vec<&super::ScoreTest> = tests.iter().collect();
@@ -301,7 +338,7 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
             }
             b.tables.push(Table {
                 id: format!("score_{key}"),
-                title: format!("Score tests: {}", label.to_lowercase()),
+                title: format!("Score tests: {}", lower_first(&label)),
                 columns: vec!["Parameter".into(), "Group".into(), "χ²(1)".into(), "p".into(), "Expected change".into()],
                 rows,
                 footnotes,
@@ -324,7 +361,7 @@ pub fn run(ds: &Dataset, spec: &InvarianceSpec) -> Result<ResultBundle> {
             title: "Latent means".into(),
             columns: vec!["Factor".into(), "Group".into(), "Mean".into(), "SE".into(), "z".into(), "p".into()],
             rows,
-            footnotes: vec![format!("From the {} model: each factor's mean in a group relative to {} (fixed at 0), comparable once loadings and intercepts are equal. Read them only if that step holds.", label.to_lowercase(), labels.first().cloned().unwrap_or_default())],
+            footnotes: vec![format!("From the {} model: each factor's mean in a group relative to {} (fixed at 0), comparable once loadings and intercepts are equal. Read them only if that step holds.", lower_first(label), labels.first().cloned().unwrap_or_default())],
         });
     }
     // Checks (PS-198): the configural model is the baseline, so it has to fit; then the first step whose CFI drops

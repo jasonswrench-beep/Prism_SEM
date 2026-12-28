@@ -100,27 +100,123 @@ export function bounds(nodes: DNode[]): Box {
   return Number.isFinite(b.x0) ? b : { x0: 0, y0: 0, x1: 0, y1: 0 };
 }
 
-/** The line of an arrow and the place of its label. A covariance bows away from the middle of the diagram. */
-export function route(a: DNode, b: DNode, kind: EdgeKind, box: Box): { d: string; lx: number; ly: number } {
-  if (kind !== 'covariance') {
-    const [sx, sy] = boundary(a, b.x, b.y);
-    const [ex, ey] = boundary(b, a.x, a.y);
-    return { d: `M${sx},${sy} L${ex},${ey}`, lx: (sx + ex) / 2, ly: (sy + ey) / 2 };
-  }
-  const mx = (a.x + b.x) / 2;
-  const my = (a.y + b.y) / 2;
-  const len = Math.max(Math.hypot(b.x - a.x, b.y - a.y), 1e-9);
-  const nx = -(b.y - a.y) / len;
-  const ny = (b.x - a.x) / len;
-  const extent = (n: DNode) => (Math.abs(nx) * size(n).w) / 2 + (Math.abs(ny) * size(n).h) / 2;
-  const bow = 0.25 * len + 25 + Math.max(extent(a), extent(b));
-  const side = nx * (mx - (box.x0 + box.x1) / 2) + ny * (my - (box.y0 + box.y1) / 2) >= 0 ? 1 : -1;
-  const cx = mx + side * nx * bow;
-  const cy = my + side * ny * bow;
-  const [sx, sy] = boundary(a, cx, cy);
-  const [ex, ey] = boundary(b, cx, cy);
-  return { d: `M${sx},${sy} Q${cx},${cy} ${ex},${ey}`, lx: 0.25 * sx + 0.5 * cx + 0.25 * ex, ly: 0.25 * sy + 0.5 * cy + 0.25 * ey };
+type Point = [number, number];
+type Piece = [Point, Point];
+/** A box by its middle and its size. */
+type Area = [Point, number, number];
+
+export interface Route {
+  from: Point;
+  /** The control point of a covariance's curve. */
+  bend?: Point;
+  to: Point;
+  /** The middle of the label. */
+  label: Point;
 }
+
+const along = (r: Route, t: number): Point => {
+  const u = 1 - t;
+  const c = r.bend;
+  const at = (k: 0 | 1) => (c ? u * u * r.from[k] + 2 * u * t * c[k] + t * t * r.to[k] : u * r.from[k] + t * r.to[k]);
+  return [at(0), at(1)];
+};
+/** The line as straight pieces. */
+const pieces = (r: Route): Piece[] => {
+  const n = r.bend ? 12 : 1;
+  return Array.from({ length: n }, (_, k) => [along(r, k / n), along(r, (k + 1) / n)]);
+};
+const cross = (a: Piece, b: Piece) => {
+  const turn = (p: Point, q: Point, r: Point) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  return turn(a[0], a[1], b[0]) * turn(a[0], a[1], b[1]) < 0 && turn(b[0], b[1], a[0]) * turn(b[0], b[1], a[1]) < 0;
+};
+const overlap = (a: Area, b: Area) => Math.abs(a[0][0] - b[0][0]) < (a[1] + b[1]) / 2 && Math.abs(a[0][1] - b[0][1]) < (a[2] + b[2]) / 2;
+/** Whether a straight piece passes through a box. */
+const through = ([p, q]: Piece, [m, w, h]: Area) => {
+  let t0 = 0;
+  let t1 = 1;
+  for (const [k, half] of [
+    [0, w / 2],
+    [1, h / 2],
+  ] as const) {
+    const d = q[k] - p[k];
+    if (Math.abs(d) < 1e-9) {
+      if (Math.abs(p[k] - m[k]) >= half) return false;
+    } else {
+      const a = (m[k] - half - p[k]) / d;
+      const b = (m[k] + half - p[k]) / d;
+      t0 = Math.max(t0, Math.min(a, b));
+      t1 = Math.min(t1, Math.max(a, b));
+    }
+  }
+  return t0 < t1;
+};
+
+export const labelSize = (label: string) => ({ w: [...label].length * 8 + 8, h: 18 });
+
+/** Where along its line a label may go, best first. */
+const PLACES = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.2, 0.8];
+
+/** The lines of these arrows, in the same order; null for one without both its ends. A covariance bows away from the
+ * middle of the diagram, or to the other side when it meets fewer arrows there. A label stands in the middle of its
+ * arrow, or as near to it as leaves every one to be read. The engine draws the same ones (`routes` in diagram.rs). */
+export function routes(nodes: DNode[], edges: { edge: DEdge; label: string }[]): (Route | null)[] {
+  const areas = nodes.map((n): Area => [[n.x, n.y], size(n).w, size(n).h]);
+  const box = bounds(nodes);
+  const byName = new Map(nodes.map((n) => [n.name, n]));
+  const ends = edges.map(({ edge }) => [byName.get(edge.from), byName.get(edge.to)] as const);
+  const straight = (a: DNode, b: DNode): Route => ({ from: boundary(a, b.x, b.y), to: boundary(b, a.x, a.y), label: [0, 0] });
+  const lines = edges.flatMap(({ edge }, k): Piece[] => {
+    const [a, b] = ends[k];
+    if (edge.kind === 'covariance' || !a || !b) return [];
+    const r = straight(a, b);
+    return [[r.from, r.to]];
+  });
+  const out = edges.map(({ edge }, k): Route | null => {
+    const [a, b] = ends[k];
+    if (!a || !b) return null;
+    if (edge.kind !== 'covariance') return straight(a, b);
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+    const len = Math.max(Math.hypot(b.x - a.x, b.y - a.y), 1e-9);
+    const nx = -(b.y - a.y) / len;
+    const ny = (b.x - a.x) / len;
+    const extent = (n: DNode) => (Math.abs(nx) * size(n).w) / 2 + (Math.abs(ny) * size(n).h) / 2;
+    // Enough to clear the variables' own extent, so two stacked boxes get a visible curve beside them.
+    const bow = 0.25 * len + 25 + Math.max(extent(a), extent(b));
+    const side = nx * (mx - (box.x0 + box.x1) / 2) + ny * (my - (box.y0 + box.y1) / 2) >= 0 ? 1 : -1;
+    const curve = (side: number): Route => {
+      const c: Point = [mx + side * nx * bow, my + side * ny * bow];
+      return { from: boundary(a, ...c), bend: c, to: boundary(b, ...c), label: [0, 0] };
+    };
+    const met = (r: Route) => {
+      const p = pieces(r);
+      return lines.filter((l) => p.some((q) => cross(q, l))).length + 3 * nodes.filter((n, j) => n !== a && n !== b && p.some((q) => through(q, areas[j]))).length;
+    };
+    const [this_, other] = [curve(side), curve(-side)];
+    return met(other) < met(this_) ? other : this_;
+  });
+  const all = out.map((r) => (r ? pieces(r) : []));
+  const placed: (Area | null)[] = out.map(() => null);
+  // Twice, so that the first labels also make way for the last.
+  for (let round = 0; round < 2; round++)
+    out.forEach((r, k) => {
+      if (!r) return;
+      r.label = along(r, 0.5);
+      if (!edges[k].label) return;
+      const { w, h } = labelSize(edges[k].label);
+      let least = Infinity;
+      for (const t of PLACES) {
+        const here: Area = [along(r, t), w, h];
+        const cost = 20 * placed.filter((p, j) => j !== k && p && overlap(p, here)).length + 20 * areas.filter((n) => overlap(n, here)).length + all.filter((p, j) => j !== k && p.some((q) => through(q, here))).length;
+        if (cost < least) [least, r.label] = [cost, here[0]];
+      }
+      placed[k] = [r.label, w, h];
+    });
+  return out;
+}
+
+/** An arrow's line for the page. */
+export const pathOf = ({ from, bend, to }: Route) => `M${from} ${bend ? `Q${bend} ` : 'L'}${to}`;
 
 /** What stands before a variable in the syntax, taken apart: "0.5*a" is the label a on a value fixed at 0.5. */
 export interface Modifier {

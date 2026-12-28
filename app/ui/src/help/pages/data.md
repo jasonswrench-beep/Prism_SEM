@@ -10,6 +10,8 @@ The file needs one row for each case and one column for each variable, with name
 - **Columns run together, or numbers read as text?** Press **Read the file differently…** to set what separates the values, the decimal mark and the encoding. This is offered for text files.
 - **Codes for missing answers**, such as 99 or −1: press **Missing-value codes…** and list them, so they are not taken for scores.
 
+A project holds one set of data. Open another file, and Prism SEM asks before it replaces the data your models were made for. **Undo** on the Data screen brings the last data back for as long as the project is open.
+
 No file, only an article? See [Models from a published matrix](topic:matrix).
 
 ## The data check

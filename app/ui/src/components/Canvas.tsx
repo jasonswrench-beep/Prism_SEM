@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context';
-import { bounds, edgeLabel, inWords, isAbsent, paramName, route, sameEdge, size, type DEdge, type DNode, type NodeKind } from '../diagram';
+import { bounds, edgeLabel, inWords, isAbsent, labelSize, paramName, pathOf, routes, sameEdge, size, type DEdge, type DNode, type NodeKind, type Route } from '../diagram';
 import { Modal } from './Modal';
 import type { Selection } from './SelectedPanel';
 
@@ -64,19 +64,22 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
 
   // The paper: around everything drawn, and at least the size of the window. It keeps still during a drag.
   const box = useMemo(() => bounds(nodes), [nodes]);
+  // Every line, and the covariances that are there by default.
+  const shown = useMemo(() => {
+    const own = drawn.map((edge) => ({ edge, label: edgeLabel(edge, edges, model.options.std_lv), assumed: false }));
+    const more = assumed.map(([from, to]) => ({ edge: { from, to, kind: 'covariance' as const }, label: '', assumed: true })).filter((m) => !edges.some((e) => sameEdge(e, m.edge)));
+    const lines = [...own, ...more];
+    return routes(nodes, lines).flatMap((route, k) => (route ? [{ ...lines[k], route }] : []));
+  }, [nodes, edges, selected, assumed, model.options.std_lv]);
   const paperNow = useMemo(() => {
     // Curves of covariances reach outside the variables.
-    const reach = [...drawn.filter((e) => e.kind === 'covariance'), ...assumed.map(([from, to]) => ({ from, to, kind: 'covariance' as const }))].map((e) => {
-      const a = nodes.find((n) => n.name === e.from);
-      const b = nodes.find((n) => n.name === e.to);
-      return a && b ? route(a, b, 'covariance', box) : null;
-    });
-    const xs = reach.filter((r) => r !== null).map((r) => r.lx);
-    const ys = reach.filter((r) => r !== null).map((r) => r.ly);
+    const reach = shown.filter((l) => l.route.bend).map((l) => l.route);
+    const xs = reach.map((r) => (r.from[0] + 2 * r.bend![0] + r.to[0]) / 4);
+    const ys = reach.map((r) => (r.from[1] + 2 * r.bend![1] + r.to[1]) / 4);
     const x0 = Math.min(box.x0, ...xs) - MARGIN;
     const y0 = Math.min(box.y0, ...ys) - MARGIN;
     return { x: x0, y: y0, w: Math.max(box.x1, ...xs) + MARGIN - x0, h: Math.max(box.y1, ...ys) + MARGIN - y0 };
-  }, [nodes, edges, selected, assumed, box]);
+  }, [shown, box]);
   // The view stays as it is while everything drawn is inside it, so that nothing jumps when a variable is added or moved.
   const [refit, setRefit] = useState(0);
   const view = useRef<{ key: string; scale: number; x: number; y: number; w: number; h: number } | null>(null);
@@ -185,22 +188,17 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
             ))}
           </defs>
           <rect className="paper" x={paper.x} y={paper.y} width={paper.w} height={paper.h} />
-          {assumed.map(([from, to]) => {
-            const a = node(from);
-            const b = node(to);
-            if (!a || !b || edges.some((e) => sameEdge(e, { from, to, kind: 'covariance' }))) return null;
-            return (
-              <path key={`${from}~~${to}`} className="assumed" d={route(a, b, 'covariance', box).d} markerStart="url(#arrow-soft)" markerEnd="url(#arrow-soft)">
-                <title>{`${from} and ${to} covary by default`}</title>
+          {shown.map(({ edge, label, assumed, route }) =>
+            assumed ? (
+              <path key={`${paramName(edge)} by default`} className="assumed" d={pathOf(route)} markerStart="url(#arrow-soft)" markerEnd="url(#arrow-soft)">
+                <title>{`${edge.from} and ${edge.to} covary by default`}</title>
               </path>
-            );
-          })}
-          {drawn.map((e) => {
-            const a = node(e.from);
-            const b = node(e.to);
-            if (!a || !b) return null;
-            return <Arrow key={paramName(e)} e={e} a={a} b={b} box={box} label={edgeLabel(e, edges, model.options.std_lv)} on={isOn(e)} onSelect={() => onSelect({ edge: e })} onRemove={() => onRemove({ edge: e })} />;
-          })}
+            ) : (
+              <Arrow key={paramName(edge)} e={edge} d={pathOf(route)} label={label} on={isOn(edge)} onSelect={() => onSelect({ edge })} onRemove={() => onRemove({ edge })} />
+            ),
+          )}
+          {/* After every line, so that none is drawn over a label. The arrow itself is what the keyboard reaches. */}
+          {shown.map(({ edge, label, route }) => label && <Label key={paramName(edge)} text={label} at={route.label} onSelect={() => onSelect({ edge })} />)}
           {nodes.map((n) => {
             const s = size(n);
             const on = start === n.name || (!!selected && 'node' in selected && selected.node === n.name);
@@ -273,9 +271,19 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
   );
 }
 
-function Arrow({ e, a, b, box, label, on, onSelect, onRemove }: { e: DEdge; a: DNode; b: DNode; box: ReturnType<typeof bounds>; label: string; on: boolean; onSelect: () => void; onRemove: () => void }) {
-  const { d, lx, ly } = route(a, b, e.kind, box);
-  const width = [...label].length * 8 + 8;
+function Label({ text, at: [x, y], onSelect }: { text: string; at: Route['label']; onSelect: () => void }) {
+  const { w, h } = labelSize(text);
+  return (
+    <g className="edgelabel" aria-hidden="true" onClick={(e) => (e.stopPropagation(), onSelect())}>
+      <rect x={x - w / 2} y={y - h / 2} width={w} height={h} />
+      <text x={x} y={y + 4.5}>
+        {text}
+      </text>
+    </g>
+  );
+}
+
+function Arrow({ e, d, label, on, onSelect, onRemove }: { e: DEdge; d: string; label: string; on: boolean; onSelect: () => void; onRemove: () => void }) {
   const end = `url(#${on ? 'arrow-on' : 'arrow'})`;
   return (
     <g
@@ -292,14 +300,6 @@ function Arrow({ e, a, b, box, label, on, onSelect, onRemove }: { e: DEdge; a: D
     >
       <path d={d} className="hit" />
       <path d={d} className="line" markerEnd={end} markerStart={e.kind === 'covariance' ? end : undefined} />
-      {label && (
-        <>
-          <rect x={lx - width / 2} y={ly - 9} width={width} height={18} />
-          <text x={lx} y={ly + 4.5}>
-            {label}
-          </text>
-        </>
-      )}
     </g>
   );
 }

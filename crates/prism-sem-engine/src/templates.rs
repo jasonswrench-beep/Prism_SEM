@@ -144,7 +144,7 @@ fn sem_paragraph(r: &ResultBundle) -> Option<String> {
     if !labels.is_empty() {
         let list = |k: &str| -> Vec<String> { r.settings.get(k).and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_string).collect() };
         let equal: Vec<String> = list("group_equal").iter().map(|k| sem::kind_words(k).to_string()).collect();
-        let free = list("group_partial");
+        let free: Vec<String> = list("group_partial").iter().map(|p| sem::invariance::in_words(p)).collect();
         text += &format!(
             " It was fitted to {} groups at once ({}), with {}.",
             labels.len(),
@@ -302,7 +302,13 @@ fn invariance_paragraph(r: &ResultBundle) -> Option<String> {
         parts.push(format!(
             "{} {} (Δχ²({}) = {}, *p* {}; ΔCFI = {}, ΔRMSEA = {})",
             if id == "thresholds" { "the equality of thresholds was".into() } else { format!("{id} invariance was") },
-            if pv < 0.05 { "rejected" } else { "not rejected" },
+            // The same verdict as the step's own: when the test and the change in CFI disagree, neither settles it.
+            match (r.text(&format!("{key}.verdict")), pv < 0.05) {
+                (Some("unclear"), true) => "left unclear, because the test was significant but CFI fell by no more than .010",
+                (Some("unclear"), false) => "left unclear, because the test was not significant but CFI fell by more than .010",
+                (_, true) => "rejected",
+                (_, false) => "not rejected",
+            },
             df(r.number(&format!("{key}.ddf"))?),
             num(r.number(&format!("{key}.dchisq"))?, 2),
             p_clause(pv),
@@ -311,7 +317,7 @@ fn invariance_paragraph(r: &ResultBundle) -> Option<String> {
         ));
     }
     Some(format!(
-        "Measurement invariance across {} was tested with increasingly constrained models{}{}. The configural model fit with CFI = {} and RMSEA = {}. In χ² difference tests against the preceding model, {}.",
+        "Measurement invariance across {} was tested with increasingly constrained models{}{}. The configural model fit with CFI = {} and RMSEA = {}. Judged by the χ² difference test against the preceding model and the change in CFI, {}.",
         // The variable's name, with its label in quotes when that differs: a label such as "Where the developer
         // works" doesn't read as the object of "across" (PS-151).
         match (r.text("group.name"), r.text("group.label")?) {
@@ -324,7 +330,7 @@ fn invariance_paragraph(r: &ResultBundle) -> Option<String> {
             _ => "",
         },
         {
-            let free: Vec<String> = r.settings.get("group_partial").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|v| v.as_str()).map(str::to_string).collect();
+            let free: Vec<String> = r.settings.get("group_partial").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|v| v.as_str()).map(sem::invariance::in_words).collect();
             if free.is_empty() { String::new() } else { format!(", with {} left free to differ (partial invariance)", series(&free)) }
         },
         no_leading_zero(r.number("step.1.cfi")?, 3),

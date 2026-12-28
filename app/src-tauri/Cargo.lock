@@ -2971,18 +2971,19 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "prism-sem"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "prism-sem-app",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tauri-plugin-window-state",
 ]
 
 [[package]]
 name = "prism-sem-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "prism-sem-engine",
  "resvg",
@@ -2994,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "prism-sem-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ambers",
  "arrow-array",
@@ -4076,6 +4077,21 @@ dependencies = [
  "thiserror 2.0.24",
  "toml",
  "url",
+]
+
+[[package]]
+name = "tauri-plugin-window-state"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c7ac6e8c4ace7deb355d922d1fb82cce3d5b9801b1b64ce0243f2f2d0040219"
+dependencies = [
+ "bitflags 2.13.2",
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

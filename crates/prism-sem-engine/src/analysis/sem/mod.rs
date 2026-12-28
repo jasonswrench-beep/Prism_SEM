@@ -1079,7 +1079,7 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
         Some(g) => format!(
             " The model was fitted to every group of {g} at once, with these held equal: {}{}.",
             kinds.join(", "),
-            if spec.group_partial.is_empty() { String::new() } else { format!(" (except {})", spec.group_partial.join(", ")) }
+            if spec.group_partial.is_empty() { String::new() } else { format!(" (except {})", spec.group_partial.iter().map(|p| invariance::in_words(p)).collect::<Vec<_>>().join(", ")) }
         ),
     };
     let note = format!(
@@ -1254,8 +1254,19 @@ pub(crate) fn report(pr: &Prepared, spec: &Spec) -> Result<ResultBundle> {
             continue;
         }
         let mut footnotes = Vec::new();
-        if id == "loadings" && !spec.std_lv {
-            footnotes.push("Loadings without a standard error are fixed (at 1, the first indicator of each factor) to set the factor's scale.".to_string());
+        if id == "loadings" {
+            let fixed: Vec<&Param> = model.params.iter().filter(|p| p.op == "=~" && p.group == 0 && p.free.is_none()).collect();
+            let first = |p: &Param| model.params.iter().find(|q| q.op == "=~" && q.group == 0 && q.lhs == p.lhs).is_some_and(|q| q.rhs == p.rhs);
+            if fixed.iter().all(|p| p.value == 1.0 && first(p)) {
+                if !fixed.is_empty() {
+                    footnotes.push("Loadings without a standard error are fixed (at 1, the first indicator of each factor) to set the factor's scale.".to_string());
+                }
+            } else {
+                footnotes.push("Loadings without a standard error are fixed at the values shown, not estimated.".to_string());
+                if spec.growth {
+                    footnotes.push("In a growth model they say what each factor adds on each occasion.".to_string());
+                }
+            }
         }
         if id == "variances" && !model.xvars.is_empty() {
             footnotes.push("Variances of observed predictors are fixed at their sample values.".to_string());

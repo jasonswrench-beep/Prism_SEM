@@ -78,6 +78,9 @@ pub struct Stored {
     /// With WLSMV, the variables treated as ordinal.
     #[serde(default)]
     pub ordered: Vec<String>,
+    /// They came with a copy of another model. Once the copy is changed they are not its own, not even out of date.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub borrowed: bool,
     pub bundle: ResultBundle,
 }
 
@@ -134,7 +137,8 @@ impl Model {
 
     /// A copy to change, with the results it starts from.
     pub fn copy(&self, id: u32, name: &str) -> Self {
-        Model { id, name: name.into(), undo: Vec::new(), redo: Vec::new(), typed: None, ..self.clone() }
+        let borrow = |r: &Option<Stored>| r.clone().map(|r| Stored { borrowed: true, ..r });
+        Model { id, name: name.into(), result: borrow(&self.result), invariance: borrow(&self.invariance), undo: Vec::new(), redo: Vec::new(), typed: None, ..self.clone() }
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -398,17 +402,18 @@ impl Model {
     pub fn invariance_status(&self, data: Option<&Loaded>) -> &'static str {
         let Some(r) = &self.invariance else { return "none" };
         let current = self.same_model(&r.text) && r.options.for_invariance() == self.options.for_invariance() && data.is_some_and(|d| d.fingerprint == r.data && self.ordered(d) == r.ordered);
-        if current { "current" } else { "stale" }
+        said(current, r)
     }
 
     /// Whether the results are those of the model and data as they are now. Comments and spacing don't matter.
     pub fn status(&self, data: Option<&Loaded>) -> &'static str {
         let Some(r) = &self.result else { return "none" };
-        if self.same_model(&r.text) && r.options.in_force() == self.options.in_force() && data.is_some_and(|d| d.fingerprint == r.data && self.ordered(d) == r.ordered) {
-            "current"
-        } else {
-            "stale"
-        }
+        said(self.same_model(&r.text) && r.options.in_force() == self.options.in_force() && data.is_some_and(|d| d.fingerprint == r.data && self.ordered(d) == r.ordered), r)
+    }
+
+    /// Nothing has been drawn, typed or estimated.
+    pub fn is_empty(&self) -> bool {
+        is_blank(&self.text) && self.loose.is_empty() && self.result.is_none()
     }
 
     pub fn view(&self, data: Option<&Loaded>) -> Value {
@@ -416,6 +421,14 @@ impl Model {
             "id": self.id, "name": self.name, "text": self.text, "options": self.options, "status": self.status(data),
             "diagram": self.drawn(), "mistake": self.mistake(), "can_undo": !self.undo.is_empty(), "can_redo": !self.redo.is_empty(),
         })
+    }
+}
+
+fn said(current: bool, r: &Stored) -> &'static str {
+    match (current, r.borrowed) {
+        (true, _) => "current",
+        (false, true) => "none",
+        (false, false) => "stale",
     }
 }
 
@@ -634,7 +647,7 @@ pub fn method(o: &Options) -> String {
         let kinds: Vec<String> = o.group_equal.iter().map(|k| sem::kind_words(k).to_string()).collect();
         said += &format!(", in the groups of {g}");
         if !kinds.is_empty() {
-            said += &format!(" with equal {}{}", apa::series(&kinds), if o.group_partial.is_empty() { String::new() } else { format!(" (except {})", apa::series(&o.group_partial)) });
+            said += &format!(" with equal {}{}", apa::series(&kinds), if o.group_partial.is_empty() { String::new() } else { format!(" (except {})", apa::series(&o.group_partial.iter().map(|p| sem::invariance::in_words(p)).collect::<Vec<_>>())) });
         }
     }
     said

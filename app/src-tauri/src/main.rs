@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use prism_sem_app::{run, Session};
 use serde_json::Value;
 use tauri::{Manager, RunEvent, State, Url};
+use tauri_plugin_window_state::StateFlags;
 
 struct Engine(Arc<Mutex<Session>>);
 
@@ -47,6 +48,8 @@ fn own_page(url: &Url) -> bool {
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // The window opens where it was closed, or on the main display when that one is gone.
+        .plugin(tauri_plugin_window_state::Builder::new().with_state_flags(StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED).build())
         // The window shows the program and nothing else, whatever is dropped on it or linked to.
         .plugin(tauri::plugin::Builder::<tauri::Wry>::new("own-page").on_navigation(|_, url| own_page(url)).build())
         .setup(|app| {

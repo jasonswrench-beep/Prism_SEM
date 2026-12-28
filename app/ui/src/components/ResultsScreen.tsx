@@ -48,6 +48,20 @@ const PLACE: Record<string, Section> = {
 export const sectionOf = (t: ResultTable): Section => PLACE[t.id.replace(/\.\d+$/, '')] ?? 'estimates';
 
 let lastSection: Section = 'summary';
+/** The models taken out of the comparison. */
+let unticked: number[] = [];
+
+/** After estimating, Results opens on the model's own results: on its summary the first time, and later on the section
+ * last looked at, unless that one is about several models. */
+export function openAtSummary(first: boolean) {
+  if (first || lastSection === 'compare' || lastSection === 'invariance') lastSection = 'summary';
+}
+
+/** Another project has other models, and the number of a deleted one may be used again. */
+export function forgetChoices(id?: number) {
+  if (id === undefined) lastSection = 'summary';
+  unticked = id === undefined ? [] : unticked.filter((x) => x !== id);
+}
 
 export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   const { state, model, go, say, askPath } = useApp();
@@ -321,7 +335,7 @@ export function Tabled({ t, brief, onCopy, children }: { t: ResultTable; brief?:
         )}
       </div>
       <div className="tablebox" tabIndex={0} role="region" aria-label={t.title}>
-        <table className="apa">
+        <table className={t.id === 'invariance' ? 'apa longnames' : 'apa'}>
           <thead>
             <tr>
               {cols.map((k) => (
@@ -446,7 +460,8 @@ function TryChange({ t }: { t: ResultTable }) {
 function Compare() {
   const { state, say } = useApp();
   const ready = state.models.filter((m) => m.status !== 'none');
-  const [off, setOff] = useState<number[]>([]);
+  const [off, setOff] = useState(unticked);
+  unticked = off;
   const ids = ready.map((m) => m.id).filter((id) => !off.includes(id));
   const [shown, setShown] = useState<Shown | null>(null);
   const [error, setError] = useState<string | null>(null);

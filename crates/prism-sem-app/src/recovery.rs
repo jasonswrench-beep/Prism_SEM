@@ -18,7 +18,7 @@ const STALE_AFTER: u64 = 120;
 
 #[derive(Debug, Clone)]
 pub struct Recovery {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// This window's name among the copies (its process id).
     instance: String,
     /// The edit the copy on disk is of, and when it was written.
@@ -30,6 +30,9 @@ struct Note {
     instance: String,
     name: String,
     path: Option<String>,
+    /// What was in that file when this window last read or wrote it.
+    #[serde(default)]
+    disk: Option<String>,
     saved_at: u64,
     heartbeat: u64,
 }
@@ -87,7 +90,7 @@ impl Session {
             }
         };
         r.saved = Some((edit, at));
-        let n = Note { instance: r.instance.clone(), name: self.name(), path: self.path.as_ref().map(|p| p.to_string_lossy().into_owned()), saved_at: at, heartbeat: now() };
+        let n = Note { instance: r.instance.clone(), name: self.name(), path: self.path.as_ref().map(|p| p.to_string_lossy().into_owned()), disk: self.disk.clone(), saved_at: at, heartbeat: now() };
         project::write_atomic(&note, &serde_json::to_vec(&n).map_err(|e| e.to_string())?)?;
         self.recovery = Some(r);
         Ok(json!({ "saved": fresh.is_none() }))
@@ -112,7 +115,10 @@ impl Session {
             let bytes = std::fs::read(&data).map_err(|e| format!("The recovered copy could not be opened: {e}"))?;
             let project = Project::from_bytes(&bytes)?;
             let note: Option<Note> = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice(&b).ok());
-            self.replace(project, note.and_then(|n| n.path).map(PathBuf::from));
+            let (path, disk) = note.map_or((None, None), |n| (n.path.map(PathBuf::from), n.disk));
+            self.replace(project, path);
+            // The file may have been saved by another window since this copy was made.
+            self.disk = disk.or_else(|| self.disk.take());
             self.changed();
             self.autosave()?;
         }

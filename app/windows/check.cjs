@@ -77,9 +77,30 @@ const example = (p) => p.page.getByRole('button', { name: 'Open an example' }).c
   p = await start(project);
   await p.page.locator('.tiles').waitFor();
   await p.page.getByText('Étude 1').first().waitFor();
+  console.log('The project opened from its file, with its results.');
+
+  // The same project in a second window, which shares the first one's web view and so its debugging port.
+  const second = spawn(exe, [project], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` } });
+  let other;
+  for (let k = 0; !other && k < 30; k++) {
+    other = p.page.context().pages().find((x) => x !== p.page);
+    if (!other) await wait(500);
+  }
+  assert.ok(other, 'no second window appeared');
+  await other.getByText('This project is already open').waitFor({ timeout: 15000 });
+  await other.screenshot({ path: path.join(out, '5-already-open.png') });
+  second.kill();
+
+  // A file that was changed meanwhile isn't written over unasked.
+  const theirs = Buffer.concat([fs.readFileSync(project), Buffer.from('changed')]);
+  fs.writeFileSync(project, theirs);
+  await p.page.keyboard.press('Control+s');
+  await p.page.getByRole('dialog').getByText('This project was saved somewhere else').waitFor();
+  await p.button('Cancel').click();
+  assert.deepEqual(fs.readFileSync(project), theirs, 'the file was written over');
   p.close();
   await p.gone();
-  console.log('The project opened from its file, with its results.');
+  console.log('A second window and a file changed elsewhere were both noticed.');
 
   const data = path.join(folder, 'some data.csv');
   fs.writeFileSync(data, 'x,y\n' + Array.from({ length: 40 }, (_, k) => `${k % 7},${(k * 3) % 11}`).join('\n'));

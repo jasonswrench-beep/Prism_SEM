@@ -155,7 +155,7 @@ fn a_project_keeps_data_models_and_results() {
     let other = App::new();
     let v = other.go("open_project", json!({ "path": dir.join("reading.psem") }));
     let models: Vec<(&str, &str)> = v["state"]["models"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["status"].as_str().unwrap())).collect();
-    assert_eq!(models, [("Model 1", "current"), ("No direct effect", "stale")]);
+    assert_eq!(models, [("Model 1", "current"), ("No direct effect", "none")]);
     assert_eq!(v["state"]["dirty"], false);
     let at = |v: &Value| v["model"]["diagram"]["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "visual").map(|n| (n["x"].as_f64().unwrap(), n["y"].as_f64().unwrap()));
     assert_eq!(at(&v), Some((321.0, 123.0)));
@@ -453,4 +453,132 @@ fn models_are_built_from_a_few_choices() {
     }
     assert_eq!(df, [7.0, 2.0, 5.0, 10.0]);
     assert!(app.no("build", json!({ "id": 1, "builder": { "kind": "growth", "occasions": at([0.0, 1.0, 1.0, 3.0]), "shape": "linear" } })).contains("in order"));
+}
+
+#[test]
+fn two_windows_do_not_undo_each_others_work() {
+    let dir = folder("windows");
+    let window = || App(Mutex::new(Session::with_recovery(dir.join("own"))));
+    let path = dir.join("p.psem");
+    let (a, b) = (window(), window());
+    a.go("save_project", json!({ "path": path }));
+    assert_eq!(a.go("open_elsewhere", json!({ "path": path })), false);
+    assert_eq!(b.go("open_elsewhere", json!({ "path": path })), true);
+    b.go("open_project", json!({ "path": path }));
+    b.go("set_text", json!({ "id": 1, "text": "y ~ x" }));
+    b.go("save_project", json!({}));
+    assert_eq!(b.go("changed_on_disk", json!({})), false);
+    // The first window doesn't know of it, so it may not write over it unasked.
+    a.go("set_text", json!({ "id": 1, "text": "y ~ z" }));
+    assert_eq!(a.go("changed_on_disk", json!({})), true);
+    assert!(a.no("save_project", json!({})).contains("not saved"));
+    assert!(a.no("save_project", json!({ "path": path })).contains("not saved"));
+    let c = window();
+    assert_eq!(c.go("open_project", json!({ "path": path }))["model"]["text"], "y ~ x");
+    c.go("new_project", json!({}));
+    // Under another name both are kept, and the project is still open in the second window.
+    a.go("save_project", json!({ "path": dir.join("q.psem") }));
+    assert_eq!(a.go("open_elsewhere", json!({ "path": path })), true);
+    b.go("discard_changes", json!({}));
+    assert_eq!(a.go("open_elsewhere", json!({ "path": path })), false);
+    // Replacing it takes a yes, and then it is this window's own again.
+    std::fs::write(dir.join("q.psem"), "something else").unwrap();
+    a.go("save_project", json!({ "replace": true }));
+    a.go("save_project", json!({}));
+    drop((a, b, c));
+    assert_eq!(std::fs::read_dir(dir.join("own")).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn recovered_work_does_not_replace_a_file_saved_since() {
+    let dir = folder("recovered");
+    let (own, path) = (dir.join("own"), dir.join("p.psem"));
+    let app = App(Mutex::new(Session::with_recovery(own.clone())));
+    app.go("save_project", json!({ "path": path }));
+    app.go("set_text", json!({ "id": 1, "text": "y ~ x" }));
+    app.go("autosave", json!({}));
+    let me = std::process::id();
+    let note: Value = serde_json::from_slice(&std::fs::read(own.join(format!("recovery-{me}.json"))).unwrap()).unwrap();
+    std::fs::rename(own.join(format!("recovery-{me}.psem")), own.join("recovery-7.psem")).unwrap();
+    std::fs::write(own.join("recovery-7.json"), note.to_string()).unwrap();
+    let other = App::new();
+    other.go("save_project", json!({ "path": path, "replace": true }));
+    other.go("set_text", json!({ "id": 1, "text": "y ~ z" }));
+    other.go("save_project", json!({}));
+    let next = App(Mutex::new(Session::with_recovery(own)));
+    next.go("recover", json!({ "id": "7" }));
+    assert_eq!(next.go("changed_on_disk", json!({})), true);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn replaced_data_can_be_brought_back() {
+    let app = with_model();
+    app.go("estimate", json!({ "id": 1 }));
+    let v = app.go("open_data", json!({ "path": reference("growth.csv") }));
+    assert_eq!((status(&v), v["state"]["can_undo_data"].as_bool()), ("stale", Some(true)));
+    // Reading another sheet of the same file doesn't put its first sheet in the way.
+    app.go("open_data", json!({ "path": reference("growth.csv"), "again": true }));
+    let v = app.go("undo_data", json!({}));
+    assert_eq!((status(&v), v["state"]["data"]["source"].as_str()), ("current", Some("factors.csv")));
+    assert_eq!((v["state"]["can_undo_data"].as_bool(), v["state"]["can_redo_data"].as_bool()), (Some(false), Some(true)));
+    assert_eq!(app.go("redo_data", json!({}))["state"]["data"]["source"], "growth.csv");
+    app.go("undo_data", json!({}));
+    app.go("set_missing", json!({ "variables": ["w1"], "codes": [1.0] }));
+    let v = app.go("undo_data", json!({}));
+    assert_eq!((status(&v), v["state"]["can_redo_data"].as_bool()), ("current", Some(true)));
+    // Nothing is carried into another project.
+    assert_eq!(app.go("new_project", json!({}))["state"]["can_redo_data"], false);
+}
+
+#[test]
+fn a_changed_copy_has_no_results_of_its_own() {
+    let app = with_model();
+    app.go("estimate", json!({ "id": 1 }));
+    let v = app.go("copy_model", json!({ "id": 1 }));
+    assert_eq!((v["model"]["id"].as_u64(), v["model"]["status"].as_str()), (Some(2), Some("current")));
+    let v = app.go("set_text", json!({ "id": 2, "text": "visual =~ w1 + w2 + w3" }));
+    assert_eq!(v["model"]["status"], "none");
+    assert!(app.no("result", json!({ "id": 2 })).contains("not been estimated"));
+    assert_eq!(app.go("undo", json!({ "id": 2 }))["model"]["status"], "current");
+    app.go("set_text", json!({ "id": 2, "text": "visual =~ w1 + w2 + w3" }));
+    app.go("estimate", json!({ "id": 2 }));
+    assert_eq!(app.go("set_text", json!({ "id": 2, "text": "verbal =~ w4 + w5 + w6" }))["model"]["status"], "stale");
+}
+
+#[test]
+fn verdicts_notes_and_tables_say_what_is_so() {
+    let app = App::new();
+    let v = app.go("open_example", json!({ "id": "course_climate", "models": true }));
+    app.go("estimate", json!({ "id": 1 }));
+    app.go("estimate", json!({ "id": 2 }));
+    // The same variables and cases, one model by group and one not.
+    let c = app.go("compare", json!({ "ids": [1, 2] }));
+    let note = c["tables"][0]["footnotes"][0].as_str().unwrap();
+    assert!(note.contains("fitted to the groups") && !note.contains("variables"), "{note}");
+    app.go("test_invariance", json!({ "id": 1 }));
+    let i = app.go("invariance", json!({ "id": 1 }));
+    assert_eq!(i["bundle"]["fields"]["step.5.verdict"], "unclear");
+    let p = i["paragraph"].as_str().unwrap();
+    assert!(p.contains("scalar invariance was rejected") && p.contains("strict invariance was left unclear"), "{p}");
+    app.go("set_options", json!({ "id": 1, "options": options(&v, json!({ "group_partial": ["bel3 ~1"] })) }));
+    app.go("test_invariance", json!({ "id": 1 }));
+    let i = app.go("invariance", json!({ "id": 1 }));
+    let rows = i["bundle"]["tables"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows[2][0], "Metric (equal thresholds and loadings)");
+    assert_eq!(rows[3][0], "Scalar (equal thresholds, loadings and intercepts, except the intercept of bel3)");
+    assert!(i["paragraph"].as_str().unwrap().contains("with the intercept of bel3 left free"));
+    assert!(!i.to_string().replace("\"bel3 ~1\"", "").contains("Left free in every group (partial invariance): bel3 ~1"));
+    // Values pasted into Word stay on one line.
+    let html = app.go("copy", json!({ "ids": [2], "tables": ["loadings"] }))["html"].as_str().unwrap().to_string();
+    assert!(html.contains("<\u{a0}.001".replace('<', "&lt;").as_str()) && html.contains("\u{a0}=~\u{a0}bel1") && !html.contains("&lt; .001"), "{html}");
+    // The loadings of a growth model are fixed at more than 1.
+    app.go("open_example", json!({ "id": "reading_growth", "models": false }));
+    let at: Vec<Value> = (0..4).map(|k| json!({ "variable": format!("read{}", k + 1), "time": k })).collect();
+    app.go("build", json!({ "id": 1, "builder": { "kind": "growth", "occasions": at, "shape": "linear" } }));
+    app.go("estimate", json!({ "id": 1 }));
+    let r = app.go("result", json!({ "id": 1 }));
+    let loadings = r["bundle"]["tables"].as_array().unwrap().iter().find(|t| t["id"] == "loadings").unwrap();
+    assert!(loadings["footnotes"][0].as_str().unwrap().contains("fixed at the values shown"), "{loadings}");
 }

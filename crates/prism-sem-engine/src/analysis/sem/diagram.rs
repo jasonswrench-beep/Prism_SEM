@@ -179,7 +179,8 @@ pub fn size(kind: NodeKind, name: &str) -> (f64, f64) {
 
 /// Places the nodes that `fixed` doesn't: a confirmatory model as a row of factors with their indicators below; a
 /// structural model left to right by the longest chain of paths leading to each variable, with the indicators of the
-/// first column to its left, of the last to its right, and of the others below.
+/// first column to its left, of the last to its right, and of the others below. Factors measured by the very same
+/// variables, as those of a growth model are, stand together facing them.
 pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
     let is_indicator = |d: &Diagram, n: &str| d.edges.iter().any(|e| (e.kind == EdgeKind::Loading && e.to == n) || (e.kind == EdgeKind::Composite && e.from == n));
     let structural: Vec<String> = d.nodes.iter().filter(|n| !is_indicator(d, &n.name)).map(|n| n.name.clone()).collect();
@@ -202,6 +203,21 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
             _ => None,
         }).collect()
     };
+    // Factors that share all of their indicators, found by the first of them. Indicators that are factors themselves
+    // need room for their own.
+    let sharing = |d: &Diagram, n: &str| -> Vec<String> {
+        let set = |n: &str| {
+            let mut v = indicators_of(d, n);
+            v.sort();
+            v
+        };
+        let own = set(n);
+        if own.len() < 2 || own.iter().any(|i| !indicators_of(d, i).is_empty()) {
+            return vec![n.to_string()];
+        }
+        structural.iter().filter(|m| level[*m] == level[n] && set(m) == own).cloned().collect()
+    };
+    let shared = structural.iter().map(|n| sharing(d, n).len()).max().unwrap_or(1);
     // Names longer than the usual box spread the columns and rows.
     let widest = |kinds: fn(NodeKind) -> bool, least: f64| d.nodes.iter().filter(|n| kinds(n.kind)).map(|n| size(n.kind, &n.name).0).fold(least, f64::max);
     let obs_w = widest(|k| k == NodeKind::Observed, OBS_W);
@@ -237,6 +253,28 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
         let mut x = 40.0;
         let mut below: Vec<(f64, f64, &String)> = Vec::new();
         for n in &structural {
+            if pos.contains_key(n) {
+                continue;
+            }
+            let together = sharing(d, n);
+            let items = indicators_of(d, n);
+            if together.len() > 1 && !items.iter().any(|i| pos.contains_key(i)) {
+                let (leaf, step) = (obs_w + 16.0, lat_w + 60.0);
+                let (row, tops) = (items.len() as f64 * leaf, together.len() as f64 * step);
+                let mid = x + row.max(tops) / 2.0;
+                let from = |k: usize, of: usize, by: f64| (k as f64 - (of as f64 - 1.0) / 2.0) * by;
+                // Far enough below for an arrow to reach its own box without crossing the one beside it.
+                let away = (tops - step + row - leaf) / 2.0;
+                let y = 70.0 + (away * (OBS_H / 2.0) / (leaf - obs_w / 2.0 - 8.0)).max(190.0);
+                for (k, f) in together.iter().enumerate() {
+                    pos.insert(f.clone(), [mid + from(k, together.len(), step), 70.0]);
+                }
+                for (k, i) in items.iter().enumerate() {
+                    pos.insert(i.clone(), [mid + from(k, items.len(), leaf), y]);
+                }
+                x += row.max(tops) + 30.0;
+                continue;
+            }
             // A factor whose items all belong to an earlier one (a bifactor model) goes under them.
             let at: Vec<[f64; 2]> = indicators_of(d, n).iter().map_while(|i| pos.get(i).copied()).collect();
             if !at.is_empty() && at.len() == indicators_of(d, n).len() {
@@ -257,13 +295,50 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
         // columns sit above that, with their indicators in a row above them, clear of paths that skip a column.
         let row = structural.iter().filter(|n| level[*n] > 0 && level[*n] + 1 < levels).map(|n| indicators_of(d, n).len()).max().unwrap_or(0) as f64 * (obs_w + 12.0);
         // Wide enough for a row of indicators to clear the next column, or the next row.
-        let gap = (240.0 + lat_w - LAT_W).max(if levels > 3 { row + 20.0 } else { row / 2.0 + lat_w / 2.0 + 10.0 });
+        let spread = lat_w + 56.0;
+        let aside = if structural.iter().any(|n| level[n] > 0 && level[n] + 1 < levels && sharing(d, n).len() > 1) { (shared as f64 - 1.0) * spread / 2.0 } else { 0.0 };
+        let gap = (240.0 + lat_w - LAT_W).max(if levels > 3 { row + 20.0 } else { row / 2.0 + lat_w / 2.0 + 10.0 }) + aside;
         let col_x = |l: usize| 230.0 + (obs_w - OBS_W) + l as f64 * gap;
         let mut y_next: Vec<f64> = (0..levels).map(|l| if l == 0 || l + 1 == levels { 230.0 } else { 150.0 }).collect();
         for n in &structural {
+            if pos.contains_key(n) {
+                continue;
+            }
             let l = level[n];
             let ind = indicators_of(d, n);
             let middle = l > 0 && l + 1 < levels;
+            let together = sharing(d, n);
+            let from = |k: usize, of: usize, by: f64| (k as f64 - (of as f64 - 1.0) / 2.0) * by;
+            if together.len() > 1 && !ind.iter().any(|i| pos.contains_key(i)) {
+                let m = together.len();
+                if middle {
+                    // Down a stair, so that no factor stands between another and their indicators.
+                    let cy = y_next[l];
+                    for (k, f) in together.iter().enumerate() {
+                        pos.insert(f.clone(), [col_x(l) + from(k, m, spread), cy + k as f64 * 110.0]);
+                    }
+                    for (k, i) in ind.iter().enumerate() {
+                        pos.insert(i.clone(), [col_x(l) + from(k, ind.len(), obs_w + 12.0), cy - LAT_H / 2.0 - 140.0]);
+                    }
+                    y_next[l] = cy + 300.0 + (m as f64 - 1.0) * 110.0;
+                    continue;
+                }
+                let (row, step) = (OBS_H + 28.0, LAT_H + 90.0);
+                let (items, factors) = (ind.len() as f64 * row, m as f64 * step);
+                let block = items.max(factors);
+                let cy = y_next[l] + block / 2.0;
+                // Far enough to the side for an arrow to reach its own box without crossing the one above or below.
+                let away = (items - row + factors - step) / 2.0;
+                let side = if l == 0 { -1.0 } else { 1.0 } * (away * (obs_w / 2.0) / (row - OBS_H / 2.0 - 6.0)).max(200.0 + (obs_w - OBS_W + lat_w - LAT_W) / 2.0);
+                for (k, f) in together.iter().enumerate() {
+                    pos.insert(f.clone(), [col_x(l), cy + from(k, m, step)]);
+                }
+                for (k, i) in ind.iter().enumerate() {
+                    pos.insert(i.clone(), [col_x(l) + side, cy + from(k, ind.len(), row)]);
+                }
+                y_next[l] += block + 50.0;
+                continue;
+            }
             if middle {
                 let cy = y_next[l];
                 pos.insert(n.clone(), [col_x(l), cy]);
@@ -281,6 +356,28 @@ pub fn layout(d: &mut Diagram, fixed: &BTreeMap<String, [f64; 2]>) {
                     pos.entry(i.clone()).or_insert([col_x(l) + side * (140.0 + (obs_w - OBS_W + lat_w - LAT_W) / 2.0), y0 + (OBS_H + 12.0) * (k as f64 + 0.5)]);
                 }
                 y_next[l] = y0 + block + 50.0;
+            }
+        }
+        // What leads to such factors, and what they lead to, stands level with them.
+        if shared > 1 {
+            let own: Vec<Vec<&String>> = (0..levels).map(|l| structural.iter().filter(|n| level[*n] == l).collect()).collect();
+            let middle: Vec<f64> = own
+                .iter()
+                .map(|names| {
+                    let y: Vec<f64> = names.iter().map(|n| pos[*n][1]).collect();
+                    (y.iter().copied().fold(f64::MAX, f64::min) + y.iter().copied().fold(f64::MIN, f64::max)) / 2.0
+                })
+                .collect();
+            let to = middle.iter().copied().fold(f64::MIN, f64::max);
+            for (names, middle) in own.iter().zip(&middle) {
+                let mut moved: Vec<String> = names.iter().map(|n| n.to_string()).chain(names.iter().flat_map(|n| indicators_of(d, n))).collect();
+                moved.sort();
+                moved.dedup();
+                for n in moved {
+                    if let Some(p) = pos.get_mut(&n) {
+                        p[1] += to - middle;
+                    }
+                }
             }
         }
     }
@@ -337,9 +434,151 @@ fn bow(a: &Node, b: &Node, px: f64, py: f64, len: f64) -> f64 {
     0.25 * len + 25.0 + ext(a).max(ext(b))
 }
 
+type Point = (f64, f64);
+
+/// The line of an arrow, and where its label goes. The diagram editor draws the same ones (`routes` in
+/// app/ui/src/diagram.ts).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    pub from: Point,
+    /// The control point of a covariance's curve.
+    pub bend: Option<Point>,
+    pub to: Point,
+    pub label: Point,
+}
+
+impl Route {
+    fn at(&self, t: f64) -> Point {
+        let u = 1.0 - t;
+        match self.bend {
+            Some(c) => (u * u * self.from.0 + 2.0 * u * t * c.0 + t * t * self.to.0, u * u * self.from.1 + 2.0 * u * t * c.1 + t * t * self.to.1),
+            None => (u * self.from.0 + t * self.to.0, u * self.from.1 + t * self.to.1),
+        }
+    }
+
+    /// The line as straight pieces.
+    fn pieces(&self) -> Vec<(Point, Point)> {
+        let n = if self.bend.is_some() { 12 } else { 1 };
+        (0..n).map(|k| (self.at(f64::from(k) / f64::from(n)), self.at(f64::from(k + 1) / f64::from(n)))).collect()
+    }
+}
+
+fn cross(a: (Point, Point), b: (Point, Point)) -> bool {
+    let turn = |p: Point, q: Point, r: Point| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    turn(a.0, a.1, b.0) * turn(a.0, a.1, b.1) < 0.0 && turn(b.0, b.1, a.0) * turn(b.0, b.1, a.1) < 0.0
+}
+
+/// A box by its middle and its size.
+type Area = (Point, f64, f64);
+
+fn overlap(a: Area, b: Area) -> bool {
+    (a.0 .0 - b.0 .0).abs() < (a.1 + b.1) / 2.0 && (a.0 .1 - b.0 .1).abs() < (a.2 + b.2) / 2.0
+}
+
+/// Whether a straight piece passes through a box.
+fn through((p, q): (Point, Point), (m, w, h): Area) -> bool {
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, d, m, half) in [(p.0, q.0 - p.0, m.0, w / 2.0), (p.1, q.1 - p.1, m.1, h / 2.0)] {
+        if d.abs() < 1e-9 {
+            if (p - m).abs() >= half {
+                return false;
+            }
+        } else {
+            let (a, b) = ((m - half - p) / d, (m + half - p) / d);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    t0 < t1
+}
+
+/// The size of a label's box.
+fn label_size(label: &str) -> (f64, f64) {
+    (8.0 * label.chars().count() as f64 + 8.0, 18.0)
+}
+
+/// Where along its line a label may go, best first.
+const PLACES: [f64; 9] = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.2, 0.8];
+
+/// The lines of these arrows, in the same order; None for one without both its ends. A covariance bows away from the
+/// middle of the diagram, or to the other side when it meets fewer arrows there. A label stands in the middle of its
+/// arrow, or as near to it as leaves every number to be read.
+pub fn routes(nodes: &[Node], edges: &[(&Edge, &str)]) -> Vec<Option<Route>> {
+    let area = |n: &Node| {
+        let (w, h) = size(n.kind, &n.name);
+        ((n.x, n.y), w, h)
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (m, w, h) in nodes.iter().map(area) {
+        (x0, x1) = (x0.min(m.0 - w / 2.0), x1.max(m.0 + w / 2.0));
+        (y0, y1) = (y0.min(m.1 - h / 2.0), y1.max(m.1 + h / 2.0));
+    }
+    let node = |name: &str| nodes.iter().find(|n| n.name == name);
+    let ends: Vec<Option<(&Node, &Node)>> = edges.iter().map(|(e, _)| node(&e.from).zip(node(&e.to))).collect();
+    let straight = |a: &Node, b: &Node| Route { from: boundary(a, b.x, b.y), bend: None, to: boundary(b, a.x, a.y), label: (0.0, 0.0) };
+    let lines: Vec<(Point, Point)> = edges.iter().zip(&ends).filter(|(e, _)| e.0.kind != EdgeKind::Covariance).filter_map(|(_, n)| n.map(|(a, b)| straight(a, b))).map(|r| (r.from, r.to)).collect();
+    let mut out: Vec<Option<Route>> = edges
+        .iter()
+        .zip(&ends)
+        .map(|((e, _), n)| {
+            let (a, b) = (*n)?;
+            if e.kind != EdgeKind::Covariance {
+                return Some(straight(a, b));
+            }
+            let (mx, my) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let len = (dx * dx + dy * dy).sqrt().max(1e-9);
+            let (nx, ny) = (-dy / len, dx / len);
+            let bow = bow(a, b, nx, ny, len);
+            let out = if nx * (mx - (x0 + x1) / 2.0) + ny * (my - (y0 + y1) / 2.0) >= 0.0 { 1.0 } else { -1.0 };
+            let curve = |side: f64| {
+                let c = (mx + side * nx * bow, my + side * ny * bow);
+                Route { from: boundary(a, c.0, c.1), bend: Some(c), to: boundary(b, c.0, c.1), label: (0.0, 0.0) }
+            };
+            let met = |r: &Route| {
+                let p = r.pieces();
+                let arrows = lines.iter().filter(|l| p.iter().any(|q| cross(*q, **l))).count();
+                let behind = nodes.iter().filter(|n| n.name != a.name && n.name != b.name && p.iter().any(|q| through(*q, area(n)))).count();
+                arrows + 3 * behind
+            };
+            let (this, other) = (curve(out), curve(-out));
+            Some(if met(&other) < met(&this) { other } else { this })
+        })
+        .collect();
+    let pieces: Vec<Vec<(Point, Point)>> = out.iter().map(|r| r.as_ref().map_or(Vec::new(), Route::pieces)).collect();
+    let mut placed: Vec<Option<Area>> = vec![None; out.len()];
+    // Twice, so that the first labels also make way for the last.
+    for _ in 0..2 {
+        for k in 0..out.len() {
+            let Some(r) = &out[k] else { continue };
+            let (w, h) = label_size(edges[k].1);
+            let mut best = (usize::MAX, r.at(0.5));
+            if !edges[k].1.is_empty() {
+                for t in PLACES {
+                    let here = (r.at(t), w, h);
+                    let labels = placed.iter().enumerate().filter(|(j, p)| *j != k && p.is_some_and(|p| overlap(p, here))).count();
+                    let boxes = nodes.iter().filter(|n| overlap(area(n), here)).count();
+                    let lines = pieces.iter().enumerate().filter(|(j, p)| *j != k && p.iter().any(|q| through(*q, here))).count();
+                    let cost = 20 * labels + 20 * boxes + lines;
+                    if cost < best.0 {
+                        best = (cost, here.0);
+                    }
+                }
+                placed[k] = Some((best.1, w, h));
+            }
+            if let Some(r) = &mut out[k] {
+                r.label = best.1;
+            }
+        }
+    }
+    out
+}
+
 /// The diagram as an APA figure. `labels` maps a parameter name (as [`Edge::param`]) to the text shown on its arrow.
 pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String {
     let pad = 30.0;
+    let edges: Vec<(&Edge, &str)> = d.edges.iter().filter(|e| !e.absent()).map(|e| (e, labels.get(&e.param()).map_or("", String::as_str))).collect();
+    let routes = routes(&d.nodes, &edges);
     let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for n in &d.nodes {
         let (w, h) = size(n.kind, &n.name);
@@ -352,16 +591,8 @@ pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String 
         (x0, y0, x1, y1) = (0.0, 0.0, 100.0, 100.0);
     }
     // Covariance curves bow outward: take in their apexes (and room for their labels).
-    let (nx0, ny0, nx1, ny1) = (x0, y0, x1, y1);
-    for e in d.edges.iter().filter(|e| e.kind == EdgeKind::Covariance && !e.absent()) {
-        let (Some(a), Some(b)) = (d.nodes.iter().find(|n| n.name == e.from), d.nodes.iter().find(|n| n.name == e.to)) else { continue };
-        let (mx, my) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-        let (dx, dy) = (b.x - a.x, b.y - a.y);
-        let len = (dx * dx + dy * dy).sqrt().max(1e-9);
-        let (px, py) = (-dy / len, dx / len);
-        let bow = bow(a, b, px, py, len);
-        let side = if (px * (mx - (nx0 + nx1) / 2.0) + py * (my - (ny0 + ny1) / 2.0)) >= 0.0 { 1.0 } else { -1.0 };
-        let (ax, ay) = (mx + side * px * bow * 0.5, my + side * py * bow * 0.5);
+    for r in routes.iter().flatten().filter(|r| r.bend.is_some()) {
+        let (ax, ay) = r.at(0.5);
         x0 = x0.min(ax - 20.0);
         x1 = x1.max(ax + 20.0);
         y0 = y0.min(ay - 14.0);
@@ -374,37 +605,18 @@ pub fn svg(d: &Diagram, labels: &BTreeMap<String, String>, alt: &str) -> String 
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vx:.1} {vy:.1} {vw:.1} {vh:.1}" width="{vw:.0}" height="{vh:.0}" role="img" aria-label="{}" font-family="{FONT}" font-size="14"><defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker></defs><rect x="{vx:.1}" y="{vy:.1}" width="{vw:.1}" height="{vh:.1}" fill="#fff"/>"##,
         esc(alt)
     );
-    let node = |name: &str| d.nodes.iter().find(|n| n.name == name);
-    for e in d.edges.iter().filter(|e| !e.absent()) {
-        let (Some(a), Some(b)) = (node(&e.from), node(&e.to)) else { continue };
-        let key = e.param();
-        let label = labels.get(&key).cloned().unwrap_or_default();
-        let _ = write!(s, r#"<g data-param="{}">"#, esc(&key));
-        let (lx, ly);
-        if e.kind == EdgeKind::Covariance {
-            // A curve bowed away from the diagram's middle, arrowheads at both ends.
-            let (mx, my) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-            let (dx, dy) = (b.x - a.x, b.y - a.y);
-            let len = (dx * dx + dy * dy).sqrt().max(1e-9);
-            let (nx, ny) = (-dy / len, dx / len);
-            let bow = bow(a, b, nx, ny, len);
-            let side = if (nx * (mx - (nx0 + nx1) / 2.0) + ny * (my - (ny0 + ny1) / 2.0)) >= 0.0 { 1.0 } else { -1.0 };
-            let (cx, cy) = (mx + side * nx * bow, my + side * ny * bow);
-            let (sx, sy) = boundary(a, cx, cy);
-            let (ex, ey) = boundary(b, cx, cy);
-            let _ = write!(s, r##"<path d="M{sx:.1},{sy:.1} Q{cx:.1},{cy:.1} {ex:.1},{ey:.1}" fill="none" stroke="#000" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>"##);
-            (lx, ly) = (0.25 * sx + 0.5 * cx + 0.25 * ex, 0.25 * sy + 0.5 * cy + 0.25 * ey);
-        } else {
-            let (sx, sy) = boundary(a, b.x, b.y);
-            let (ex, ey) = boundary(b, a.x, a.y);
-            let _ = write!(s, r##"<line x1="{sx:.1}" y1="{sy:.1}" x2="{ex:.1}" y2="{ey:.1}" stroke="#000" stroke-width="1.2" marker-end="url(#arrow)"/>"##);
-            (lx, ly) = (sx + 0.5 * (ex - sx), sy + 0.5 * (ey - sy));
-        }
-        if !label.is_empty() {
-            let w = 8.0 * label.chars().count() as f64 + 8.0;
-            let _ = write!(s, r##"<rect x="{:.1}" y="{:.1}" width="{w:.1}" height="18" fill="#fff"/><text x="{lx:.1}" y="{:.1}" text-anchor="middle">{}</text>"##, lx - w / 2.0, ly - 10.0, ly + 4.0, esc(&label));
-        }
-        s.push_str("</g>");
+    let drawn = || edges.iter().zip(&routes).filter_map(|((e, l), r)| r.as_ref().map(|r| (esc(&e.param()), *l, r)));
+    for (key, _, r) in drawn() {
+        let ((sx, sy), (ex, ey)) = (r.from, r.to);
+        let _ = match r.bend {
+            Some((cx, cy)) => write!(s, r##"<path data-param="{key}" d="M{sx:.1},{sy:.1} Q{cx:.1},{cy:.1} {ex:.1},{ey:.1}" fill="none" stroke="#000" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>"##),
+            None => write!(s, r##"<line data-param="{key}" x1="{sx:.1}" y1="{sy:.1}" x2="{ex:.1}" y2="{ey:.1}" stroke="#000" stroke-width="1.2" marker-end="url(#arrow)"/>"##),
+        };
+    }
+    // After every line, so that none is drawn over a number.
+    for (_, label, r) in drawn().filter(|x| !x.1.is_empty()) {
+        let ((w, h), (lx, ly)) = (label_size(label), r.label);
+        let _ = write!(s, r##"<rect x="{:.1}" y="{:.1}" width="{w:.1}" height="{h}" fill="#fff"/><text x="{lx:.1}" y="{:.1}" text-anchor="middle">{}</text>"##, lx - w / 2.0, ly - 10.0, ly + 4.0, esc(label));
     }
     for n in &d.nodes {
         let (w, h) = size(n.kind, &n.name);
@@ -487,6 +699,44 @@ burn ~ wload").unwrap();
         let s = svg(&d, &BTreeMap::new(), "");
         assert!(s.contains("a1 ~~ b1") && !s.contains("g ~~ a"));
         assert!(alt_text(&d, &BTreeMap::new(), "model").contains("Covariances held at 0: g with a; g with b; a with b."));
+    }
+
+    /// A growth model of `n` occasions, with a label on every arrow.
+    fn growth(n: usize, more: &str) -> Diagram {
+        let line = |f: &str| format!("{f} =~ {}\n", (1..=n).map(|k| format!("score_{k}")).collect::<Vec<_>>().join(" + "));
+        let mut d = structure(&(line("start") + &line("growth") + more + "start ~~ growth")).unwrap();
+        layout(&mut d, &BTreeMap::new());
+        d
+    }
+
+    #[test]
+    fn a_growth_diagram_can_be_read() {
+        for (n, more) in [(4, ""), (4, "start ~ hours\ngrowth ~ hours\n"), (6, "start ~ hours\ngrowth ~ hours\n"), (4, "start ~ hours\ngrowth ~ hours\nlater ~ start + growth\n")] {
+            let d = growth(n, more);
+            let edges: Vec<(&Edge, &str)> = d.edges.iter().map(|e| (e, "−.16")).collect();
+            let all: Vec<Route> = routes(&d.nodes, &edges).into_iter().map(Option::unwrap).collect();
+            let (w, h) = label_size("−.16");
+            for (k, r) in all.iter().enumerate() {
+                for o in &all[k + 1..] {
+                    assert!(!overlap((r.label, w, h), (o.label, w, h)), "{n} {more}: {}", edges[k].0.param());
+                }
+                for b in d.nodes.iter().filter(|b| b.name != edges[k].0.from && b.name != edges[k].0.to) {
+                    let (bw, bh) = size(b.kind, &b.name);
+                    assert!(!r.pieces().iter().any(|p| through(*p, ((b.x, b.y), bw, bh))), "{n} {more}: {} passes behind {}", edges[k].0.param(), b.name);
+                }
+            }
+        }
+    }
+
+    /// The editor's own routes are checked against the same numbers in app/ui/src/diagram.test.ts.
+    #[test]
+    fn the_editor_draws_the_same_lines() {
+        let d = growth(3, "start ~ hours\ngrowth ~ hours\n");
+        let at: Vec<(&str, f64, f64)> = d.nodes.iter().map(|n| (n.name.as_str(), n.x, n.y)).collect();
+        assert_eq!(at, [("start", 470.0, 305.0), ("growth", 470.0, 455.0), ("score_1", 670.0, 316.0), ("score_2", 670.0, 380.0), ("score_3", 670.0, 444.0), ("hours", 230.0, 380.0)]);
+        let edges: Vec<(&Edge, &str)> = d.edges.iter().map(|e| (e, ".50")).collect();
+        let labels: Vec<(i64, i64)> = routes(&d.nodes, &edges).iter().flatten().map(|r| (r.label.0.round() as i64, r.label.1.round() as i64)).collect();
+        assert_eq!(labels, [(577, 311), (573, 344), (562, 369), (562, 391), (573, 416), (577, 449), (346, 344), (346, 416), (396, 380)]);
     }
 
     #[test]
