@@ -28,3 +28,17 @@ export async function call<T>(cmd: string, args: unknown = {}): Promise<T> {
   if (body.error !== undefined) throw new Error(body.error);
   return body.ok as T;
 }
+
+/** The file the program was asked to open, if any. It is given out once. */
+export async function openedWith(): Promise<string | null> {
+  if (!inTauri()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string | null>('opened_with');
+}
+
+/** Runs `tell` when a file is opened from Finder while the program is running. Only a Mac does that. */
+export async function onFileAsked(tell: () => void): Promise<() => void> {
+  if (!inTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen('file-asked', tell);
+}

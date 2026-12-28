@@ -9,7 +9,7 @@ import type { DataInfo, Screening } from '../types';
 import { Icon } from './Icon';
 import { ImportDialog, looksOrdinal, MatrixDialog, MissingDialog, OrdinalDialog, SheetDialog } from './DataDialogs';
 
-type Dialog = { kind: 'matrix' } | { kind: 'sheets'; path: string; sheets: string[] } | { kind: 'import'; path: string } | { kind: 'missing' } | { kind: 'ordinal' } | null;
+type Dialog = { kind: 'matrix' } | { kind: 'sheets'; sheets: string[]; onOpen: (sheet: string) => Promise<boolean> } | { kind: 'import'; path: string } | { kind: 'missing' } | { kind: 'ordinal' } | null;
 
 // The file last opened, for reading it again another way. A path isn't kept in the project, which may move.
 let lastPath: string | null = null;
@@ -30,12 +30,17 @@ export function useOpenData() {
   const openData = useCallback(async () => {
     const path = await pickToOpen(DATA, 'Open data', askPath);
     if (!path || !(await mayReplace(path.split(/[\\/]/).pop()!))) return;
-    const a = await act('open_data', { path });
-    if (!a) return;
-    lastPath = path;
-    go('data');
-    if (old && models) say(`The data were replaced. Undo brings ${old} back.`);
-    if (a.other_sheets?.length) setDialog({ kind: 'sheets', path, sheets: [a.state.data?.sheet ?? '', ...a.other_sheets].filter(Boolean) });
+    const load = async (sheet?: string) => {
+      if (!(await act('open_data', { path, sheet }))) return false;
+      lastPath = path;
+      go('data');
+      if (old && models) say(`The data were replaced. Undo brings ${old} back.`);
+      return true;
+    };
+    // A workbook that can't be read says why when it is opened.
+    const sheets = await call<string[]>('sheets', { path }).catch(() => []);
+    if (sheets.length) setDialog({ kind: 'sheets', sheets, onOpen: load });
+    else await load();
   }, [act, askPath, go, mayReplace, models, old, say]);
   const enterMatrix = useCallback(async () => {
     if (await mayReplace('a matrix')) setDialog({ kind: 'matrix' });

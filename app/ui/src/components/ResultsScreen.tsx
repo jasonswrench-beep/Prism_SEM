@@ -75,7 +75,13 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   const status = state.models.find((m) => m.id === model.id)?.status ?? 'none';
   const load = useCallback(() => {
     if (status === 'none') return setResult(null);
-    call<Result>('result', { id: model.id, unstandardized: raw, group }).then(setResult, (e: Error) => say(e.message, true));
+    // An answer that comes after the model has changed again is about something no longer shown.
+    let live = true;
+    call<Result>('result', { id: model.id, unstandardized: raw, group }).then(
+      (r) => live && setResult(r),
+      (e: Error) => live && say(e.message, true),
+    );
+    return () => void (live = false);
   }, [model.id, status, raw, group, say]);
   // Loaded again whenever the model or its results change; the diagram follows the variables' places.
   useEffect(load, [load, model]);
@@ -83,8 +89,7 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   const r = result?.id === model.id ? result : null;
   const copy = async (tables: ResultTable[], paragraph = false) => {
     try {
-      const c = await call<{ html: string; text: string }>('copy', { ids: [model.id], tables: tables.map((t) => t.id), paragraph });
-      await copyRich(c.html, c.text);
+      await copyRich(call<{ html: string; text: string }>('copy', { ids: [model.id], tables: tables.map((t) => t.id), paragraph }));
       say(tables.length === 1 && !paragraph ? 'Copied the table. Paste it into Word.' : 'Copied. Paste it into Word.');
     } catch (e) {
       say((e as Error).message, true);
@@ -433,10 +438,11 @@ function TryChange({ t }: { t: ResultTable }) {
     const [, l, op, r] = m;
     const edit = op === '=~' ? { from: l, to: r, kind: 'loading' } : op === '~~' ? { from: l, to: r, kind: 'covariance' } : { from: r, to: l, kind: 'regression' };
     const name = model.name;
+    // The copy is made on the Model screen: here, its results would be asked for just as the change takes them away.
+    go('model');
     const copy = await act('copy_model', { id: model.id });
     if (!copy) return;
     if (await act('edit', { id: copy.model.id, edit: { do: 'add', ...edit } })) {
-      go('model');
       say(`${which} was added to a copy. ${name} is as it was.`);
     }
   };
@@ -483,8 +489,7 @@ function Compare() {
   const stale = ready.filter((m) => m.status === 'stale' && ids.includes(m.id));
   const copy = async () => {
     try {
-      const c = await call<{ html: string; text: string }>('copy', { ids, tables: [], compare: true });
-      await copyRich(c.html, c.text);
+      await copyRich(call<{ html: string; text: string }>('copy', { ids, tables: [], compare: true }));
       say('Copied. Paste it into Word.');
     } catch (e) {
       say((e as Error).message, true);

@@ -125,7 +125,7 @@ fn assemble(name: &str, cols: Vec<Incoming>, notes: Notes) -> Result<(Dataset, I
         report.notes.push(format!("The file saves no measurement level for some variables. Measured as nominal (identifiers): {}.", first(&nominal)));
     }
     if !codes.is_empty() {
-        report.notes.push(format!("The file saves no measurement level for some variables, so they are measured as scale; these hold only a few codes: {}. If they are categories or ratings, Data Health can set that (Chart Builder and some analyses use it).", first(&codes)));
+        report.notes.push(format!("The file saves no measurement level for some variables, so they are measured as scale; these hold only a few codes: {}. If they are ratings or ordered categories, Ordinal variables… on the Data screen can mark them.", first(&codes)));
     }
     report.rows = ds.n_rows();
     report.variables = ds.variables.len();

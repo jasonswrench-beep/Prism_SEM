@@ -64,8 +64,7 @@ export function InvarianceSection({ onModel }: { onModel: () => void }) {
   };
   const copy = async (what: string[]) => {
     try {
-      const c = await call<{ html: string; text: string }>('copy', { ids: [model.id], tables: [], invariance: what });
-      await copyRich(c.html, c.text);
+      await copyRich(call<{ html: string; text: string }>('copy', { ids: [model.id], tables: [], invariance: what }));
       say('Copied. Paste it into Word.');
     } catch (e) {
       say((e as Error).message, true);

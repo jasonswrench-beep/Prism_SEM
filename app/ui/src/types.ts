@@ -77,7 +77,6 @@ export interface ModelView {
 export interface Answer {
   state: ProjectState;
   model: ModelView;
-  other_sheets?: string[];
 }
 
 export interface Check {

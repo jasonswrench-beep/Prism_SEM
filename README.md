@@ -64,6 +64,7 @@ Rscript make_reference.R
 | `app/ui/src/help/pages` | The help pages (Markdown) |
 | `app/src-tauri` | The desktop window (Tauri) |
 | `app/windows` | Trying the installed program on a Windows build machine |
+| `app/mac` | Trying the built app on a Mac build machine |
 
 To try the app in a browser, with Rust and Node installed:
 
@@ -77,6 +78,10 @@ and open http://127.0.0.1:4327. In a browser, files are opened and saved by typi
 build the interface as above and run `cargo run` in `app/src-tauri` (Linux needs the WebKitGTK 4.1 development package).
 
 The *Windows test installer* workflow builds an installer on GitHub, installs it there and tries it. It is not signed.
+
+The *Mac app* workflow builds the app for Macs with Apple silicon and macOS 13 or later, and tries it on a GitHub Mac.
+Started by hand it also signs and notarizes it, and for a version tag it attaches the disk image to that version's draft
+release.
 
 Tests: `cargo test --release`, `npm --prefix app/ui test`, and `cargo test` in `app/src-tauri`.
 

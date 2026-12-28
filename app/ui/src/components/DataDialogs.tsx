@@ -58,11 +58,11 @@ export function MatrixDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function SheetDialog({ path, sheets, onClose }: { path: string; sheets: string[]; onClose: () => void }) {
-  const { act } = useApp();
+/** Asks which sheet of a workbook to open, before anything is opened. */
+export function SheetDialog({ sheets, onOpen, onClose }: { sheets: string[]; onOpen: (sheet: string) => Promise<boolean>; onClose: () => void }) {
   const [sheet, setSheet] = useState(sheets[0]);
   const open = async () => {
-    if (sheet === sheets[0] || (await act('open_data', { path, sheet }))) onClose();
+    if (await onOpen(sheet)) onClose();
   };
   return (
     <Modal title="Choose a sheet" onClose={onClose} footer={<Buttons onClose={onClose} action="Open sheet" onDo={open} />}>

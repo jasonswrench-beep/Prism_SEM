@@ -333,16 +333,13 @@ impl Session {
         self.result_command(command, args)
     }
 
-    /// `again`: the same file as just now, so that what was there before it stays the thing to go back to.
-    fn set_data(&mut self, data: Data, mut source: Source, again: bool) -> Result<(), String> {
+    fn set_data(&mut self, data: Data, mut source: Source) -> Result<(), String> {
         // The same file read again keeps what was marked as ordinal, where the variables are still there.
         if let (None, Some(old)) = (&source.ordinal, self.project.data.as_ref().filter(|d| d.source.name == source.name)) {
             source.ordinal.clone_from(&old.source.ordinal);
         }
         let new = Loaded::new(data, source)?;
-        if !again {
-            self.remember_data();
-        }
+        self.remember_data();
         self.project.data = Some(new);
         self.changed();
         Ok(())
@@ -357,9 +354,6 @@ impl Session {
                     path: PathBuf,
                     sheet: Option<String>,
                     options: Option<TextOptions>,
-                    /// Another sheet of the file that was just opened.
-                    #[serde(default)]
-                    again: bool,
                 }
                 let a: A = parse(args)?;
                 let (file, stem) = names(&a.path);
@@ -376,11 +370,27 @@ impl Session {
                 if r.short_rows + r.long_rows > 0 {
                     notes.push(format!("{} rows have more or fewer values than there are names. Check that the file was read as you expect.", r.short_rows + r.long_rows));
                 }
-                let others = r.other_sheets.clone();
-                self.set_data(Data::Cases { dataset: ds }, Source { name: file, sheet: r.sheet, notes, ordinal: None }, a.again)?;
-                let mut v = self.answer(0)?;
-                v["other_sheets"] = json!(others);
-                v
+                self.set_data(Data::Cases { dataset: ds }, Source { name: file, sheet: r.sheet, notes, ordinal: None })?;
+                self.answer(0)?
+            }
+            // The sheets to choose from before a workbook is opened, the one to suggest first. None when there is no choice.
+            "sheets" => {
+                #[derive(Deserialize)]
+                struct A {
+                    path: PathBuf,
+                }
+                let a: A = parse(args)?;
+                if !a.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm")) {
+                    return Ok(Some(json!([])));
+                }
+                let (file, stem) = names(&a.path);
+                let bytes = std::fs::read(&a.path).map_err(|e| format!("The file could not be opened: {e}"))?;
+                let sheets: Vec<String> = match import::read_bytes_with(&file, &stem, &bytes, None, None) {
+                    Ok((_, r)) => r.sheet.into_iter().chain(r.other_sheets).collect(),
+                    // The first sheet holds no data, and another may.
+                    Err(_) => prism_sem_engine::xlsx::sheet_names(&bytes).map_err(|e| e.to_string())?.into_iter().map(|(n, _)| n).collect(),
+                };
+                json!(if sheets.len() > 1 { sheets } else { Vec::new() })
             }
             "preview_data" => {
                 #[derive(Deserialize)]
@@ -420,7 +430,7 @@ impl Session {
                 };
                 let data = matrix::MatrixData { sds: numbers(a.sds, "standard deviations")?, means: numbers(a.means, "means")?, variables, matrix: m, n: a.n };
                 data.covariance().map_err(|e| e.to_string())?;
-                self.set_data(Data::Matrix { matrix: data }, Source { name: "Entered matrix".into(), ..Source::default() }, false)?;
+                self.set_data(Data::Matrix { matrix: data }, Source { name: "Entered matrix".into(), ..Source::default() })?;
                 self.answer(0)?
             }
             "data_page" => {
@@ -467,7 +477,7 @@ impl Session {
                 for name in a.variables.unwrap_or_else(|| d.numeric()) {
                     ds.variable_mut(&name).map_err(|e| e.to_string())?.missing_values.clone_from(&a.codes);
                 }
-                self.set_data(Data::Cases { dataset: ds }, d.source, false)?;
+                self.set_data(Data::Cases { dataset: ds }, d.source)?;
                 self.answer(0)?
             }
             _ => return Ok(None),
@@ -748,7 +758,9 @@ impl Session {
                 let mut meta = data.map(|d| format!("Data: {} · ", d.source.name)).unwrap_or_default();
                 meta += &a.date.map(|d| format!("{d} · ")).unwrap_or_default();
                 meta += &format!("Prism SEM {}", env!("CARGO_PKG_VERSION"));
-                project::write_atomic(&path, &report::docx(&self.name(), &meta, &items)?)?;
+                // A project that was never saved has no name to put at the top.
+                let title = if self.path.is_some() { self.name() } else { "Structural equation modeling report".into() };
+                project::write_atomic(&path, &report::docx(&title, &meta, &items)?)?;
                 Ok(json!({ "path": path }))
             }
             other => Err(format!("There is no command {other}.")),

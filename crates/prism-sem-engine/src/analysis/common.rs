@@ -42,7 +42,7 @@ pub fn numeric(ds: &Dataset, name: &str) -> Result<Vec<Slot<f64>>> {
         .collect();
     if let Some(big) = cells.iter().filter_map(Slot::value).find(|v| v.abs() > MAX_MAGNITUDE) {
         let shown = ds.variable(name).map(|v| v.display_name().to_string()).unwrap_or_else(|_| name.to_string());
-        return Err(Error::Invalid(format!("{shown} holds values as large as {big:.3e}, too large to compute with accurately (the limit is 1e100). Rescale it, for example by dividing it by a power of ten with Transform › Compute Variable, and run the analysis again.")));
+        return Err(Error::Invalid(format!("{shown} holds values as large as {big:.3e}, too large to compute with accurately (the limit is 1e100). Rescale it in the program the data came from, for example by dividing it by a power of ten, and open the data again.")));
     }
     Ok(cells)
 }

@@ -431,7 +431,7 @@ fn build_columns(name: &str, headers: &[String], column: &mut dyn FnMut(usize) -
         report.notes.push(format!("Measured as nominal (identifiers): {}.", first(&nominal)));
     }
     if !codes.is_empty() {
-        report.notes.push(format!("Measured as scale but holding only a few codes: {}. If they are categories or ratings, Data Health can set that.", first(&codes)));
+        report.notes.push(format!("Measured as scale but holding only a few codes: {}. If they are ratings or ordered categories, Ordinal variables… on the Data screen can mark them.", first(&codes)));
     }
     report.rows = ds.n_rows();
     report.variables = ds.variables.len();

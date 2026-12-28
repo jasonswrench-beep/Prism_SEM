@@ -5,9 +5,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use prism_sem_app::{run, Session};
 use serde_json::Value;
@@ -23,17 +22,26 @@ async fn call(cmd: String, args: Option<Value>, engine: State<'_, Engine>) -> Re
     tauri::async_runtime::spawn_blocking(move || run(&session, &cmd, args.unwrap_or(Value::Null))).await.map_err(|e| e.to_string())?
 }
 
-/// The file Prism SEM was started with, if any: a project double-clicked in File Explorer, or a data file sent by
-/// another program such as Prism Statistics.
+/// A file Prism SEM was asked to open that the window hasn't taken yet: a project double-clicked in File Explorer or
+/// Finder, or a data file sent by another program such as Prism Statistics.
+struct Asked(Mutex<Option<PathBuf>>);
+
+impl Asked {
+    fn file(&self) -> MutexGuard<'_, Option<PathBuf>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Gives out that file, once.
 #[tauri::command]
-fn opened_with() -> Option<String> {
-    given(std::env::args_os().skip(1)).map(|p| p.to_string_lossy().into_owned())
+fn opened_with(asked: State<'_, Asked>) -> Option<String> {
+    asked.file().take().map(|p| p.to_string_lossy().into_owned())
 }
 
 const OPENS: [&str; 11] = ["psem", "csv", "tsv", "txt", "xlsx", "xlsm", "sav", "zsav", "dta", "sas7bdat", "jasp"];
 
-fn given(args: impl Iterator<Item = OsString>) -> Option<PathBuf> {
-    args.map(PathBuf::from).find(|p| p.extension().is_some_and(|e| OPENS.iter().any(|o| e.eq_ignore_ascii_case(o))) && p.is_file())
+fn given<P: Into<PathBuf>>(files: impl Iterator<Item = P>) -> Option<PathBuf> {
+    files.map(Into::into).find(|p| p.extension().is_some_and(|e| OPENS.iter().any(|o| e.eq_ignore_ascii_case(o))) && p.is_file())
 }
 
 /// Whether an address is the program's own page: `tauri://localhost`, which Windows writes `http://tauri.localhost`.
@@ -45,8 +53,31 @@ fn own_page(url: &Url) -> bool {
     }
 }
 
+/// Tauri's usual Mac menu, except that Quit closes the window, so it asks about unsaved work as the close button does.
+#[cfg(target_os = "macos")]
+fn mac_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem};
+    let menu = Menu::default(handle)?;
+    if let Some(own) = menu.items()?.first().and_then(|m| m.as_submenu()) {
+        own.remove_at(own.items()?.len() - 1)?;
+        own.append(&MenuItem::with_id(handle, "quit", "Quit Prism SEM", true, Some("Cmd+Q"))?)?;
+    }
+    Ok(menu)
+}
+
 fn main() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(mac_menu).on_menu_event(|handle, event| {
+        if event.id() == "quit" {
+            match handle.get_webview_window("main") {
+                Some(window) => drop(window.close()),
+                None => handle.exit(0),
+            }
+        }
+    });
+    let app = builder
+        .manage(Asked(Mutex::new(given(std::env::args_os().skip(1)))))
         .plugin(tauri_plugin_dialog::init())
         // The window opens where it was closed, or on the main display when that one is gone.
         .plugin(tauri_plugin_window_state::Builder::new().with_state_flags(StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED).build())
@@ -69,11 +100,19 @@ fn main() {
         .invoke_handler(tauri::generate_handler![call, opened_with])
         .build(tauri::generate_context!())
         .expect("the Prism SEM window could not start");
-    app.run(|handle, event| {
+    app.run(|handle, event| match event {
         // On the way out, bring the recovery copy up to date: removed when everything was saved, kept when it wasn't.
-        if let RunEvent::Exit = event {
-            autosave(handle);
+        RunEvent::Exit => autosave(handle),
+        // A Mac hands files over in an event, at the start or while the program is running, and not as arguments.
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            if let Some(file) = given(urls.iter().filter_map(|u| u.to_file_path().ok())) {
+                *handle.state::<Asked>().file() = Some(file);
+                // The window asks for the file when it starts; one that is already there is told to ask again.
+                let _ = tauri::Emitter::emit(handle, "file-asked", ());
+            }
         }
+        _ => {}
     });
 }
 

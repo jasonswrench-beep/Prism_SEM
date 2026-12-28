@@ -1,6 +1,7 @@
 // Choosing files. The desktop program uses the system's dialogs; in a browser the caller types a path instead.
 
 import { inTauri } from './bridge';
+import { isMac } from './keys';
 
 export const DATA_EXTENSIONS = ['csv', 'tsv', 'txt', 'xlsx', 'xlsm', 'sav', 'zsav', 'dta', 'sas7bdat', 'jasp'];
 export const TEXT_FILE = /\.(csv|tsv|txt)$/i;
@@ -29,7 +30,17 @@ export async function pickToSave(kinds: Kind[], title: string, suggested: string
 }
 
 /** Puts text on the clipboard with its formatting, for Word, and without, for anything else. */
-export async function copyRich(html: string, text: string): Promise<void> {
+export async function copyRich(what: Promise<{ html: string; text: string }>): Promise<void> {
+  if (isMac) {
+    // A Mac's web view lets a click write to the clipboard only at once, so it is given the text as a promise.
+    const part = (kind: 'html' | 'text', type: string) => what.then((w) => new Blob([w[kind]], { type }));
+    const written = navigator.clipboard.write([new ClipboardItem({ 'text/html': part('html', 'text/html'), 'text/plain': part('text', 'text/plain') })]);
+    const ok = await written.then(() => true, () => false);
+    // What went wrong while the text was made is the better thing to say.
+    await what;
+    if (ok) return;
+  }
+  const { html, text } = await what;
   try {
     await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
     return;
