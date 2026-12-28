@@ -83,8 +83,7 @@ export function ResultsScreen({ onEstimate }: { onEstimate: () => void }) {
   const r = result?.id === model.id ? result : null;
   const copy = async (tables: ResultTable[], paragraph = false) => {
     try {
-      const c = await call<{ html: string; text: string }>('copy', { ids: [model.id], tables: tables.map((t) => t.id), paragraph });
-      await copyRich(c.html, c.text);
+      await copyRich(call<{ html: string; text: string }>('copy', { ids: [model.id], tables: tables.map((t) => t.id), paragraph }));
       say(tables.length === 1 && !paragraph ? 'Copied the table. Paste it into Word.' : 'Copied. Paste it into Word.');
     } catch (e) {
       say((e as Error).message, true);
@@ -483,8 +482,7 @@ function Compare() {
   const stale = ready.filter((m) => m.status === 'stale' && ids.includes(m.id));
   const copy = async () => {
     try {
-      const c = await call<{ html: string; text: string }>('copy', { ids, tables: [], compare: true });
-      await copyRich(c.html, c.text);
+      await copyRich(call<{ html: string; text: string }>('copy', { ids, tables: [], compare: true }));
       say('Copied. Paste it into Word.');
     } catch (e) {
       say((e as Error).message, true);

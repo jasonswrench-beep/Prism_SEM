@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import logo from './assets/Prism-SEM.svg';
 import { AppContext, useApp, type AppApi, type Screen } from './context';
-import { call, inTauri } from './bridge';
+import { call, inTauri, onFileAsked, openedWith } from './bridge';
 import { DataScreen, useOpenData } from './components/DataScreen';
 import { ExampleDialog } from './components/ExampleDialog';
 import { Icon } from './components/Icon';
@@ -13,6 +13,7 @@ import { Progress } from './components/Progress';
 import { RecoveryDialog, type Lost } from './components/RecoveryDialog';
 import { forgetChoices, openAtSummary, ResultsScreen } from './components/ResultsScreen';
 import { plural } from './format';
+import { isMac, keys, withCommand } from './keys';
 import { HelpPanel, type Trail } from './help/HelpPanel';
 import { PROJECT, pickToOpen, pickToSave } from './files';
 import type { Answer, ModelView, ProjectState } from './types';
@@ -210,6 +211,18 @@ export function App() {
 
   // ---------------------------------------------------------------- starting and closing
 
+  const openFile = useRef(async (_path: string) => {});
+  openFile.current = async (path) => {
+    if (/\.psem$/i.test(path)) return openProject(path);
+    // A data file, from Prism Statistics or File Explorer: a new project with these data, ready to draw on.
+    const { state: now } = await call<Answer>('state');
+    if (now.data || now.dirty) {
+      if (!(await mayLeave())) return;
+      current.current = 0;
+      if (!(await act('new_project'))) return;
+    }
+    if (await act('open_data', { path })) setScreen('model');
+  };
   const started = useRef(false);
   useEffect(() => {
     if (started.current) return;
@@ -218,15 +231,16 @@ export function App() {
       const first = await call<Answer>('state');
       apply(first, true);
       setLost(await call<Lost[]>('recovery_list'));
-      if (!inTauri()) return;
-      const { invoke } = await import('@tauri-apps/api/core');
-      const path = await invoke<string | null>('opened_with');
-      if (!path) return;
-      if (/\.psem$/i.test(path)) await openProject(path);
-      // A data file, from Prism Statistics or File Explorer: a new project with these data, ready to draw on.
-      else if (await act('open_data', { path })) setScreen('model');
+      // Opens the file the program was asked to open, once no dialog is in the way.
+      const openAsked = async () => {
+        while (document.querySelector('[role="dialog"][aria-modal="true"]')) await new Promise((r) => setTimeout(r, 300));
+        const path = await openedWith();
+        if (path) await openFile.current(path);
+      };
+      await onFileAsked(() => void openAsked().catch((e: Error) => say(e.message, true)));
+      await openAsked();
     })().catch((e: Error) => setFailure(e.message));
-  }, [act, apply, openProject]);
+  }, [apply, say]);
 
   const leave = useRef(mayLeave);
   leave.current = mayLeave;
@@ -286,10 +300,11 @@ export function App() {
         if (!document.querySelector('[role="dialog"][aria-modal="true"]')) showHelp();
         return;
       }
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (!withCommand(e) || e.altKey || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const key = e.key.toLowerCase();
       const act1 = (f: () => unknown) => (e.preventDefault(), void f());
-      if (key === 's') act1(() => save(e.shiftKey));
+      if (isMac && (key === '?' || key === '/')) act1(showHelp);
+      else if (key === 's') act1(() => save(e.shiftKey));
       else if (key === 'o') act1(() => openProject());
       else if (key === 'n') act1(newProject);
       else if (key === 'enter' && screen === 'model') act1(estimate);
@@ -319,7 +334,7 @@ export function App() {
           <span className="project">{state.name}</span>
           {state.dirty && <span className="unsaved">Not saved</span>}
           <ProjectMenu onNew={newProject} onOpen={() => openProject()} onSave={() => save()} onExample={() => chooseExample()} onSaveAs={() => save(true)} />
-          <button type="button" id="helpbutton" className="barbutton" aria-expanded={help.open} title="F1" onClick={help.open ? closeHelp : showHelp}>
+          <button type="button" id="helpbutton" className="barbutton" aria-expanded={help.open} title={keys('F1')} onClick={help.open ? closeHelp : showHelp}>
             Help
           </button>
         </header>
@@ -333,13 +348,13 @@ export function App() {
           {screen === 'data' && <DataActions />}
           {screen === 'model' && (
             <>
-              <button type="button" className="btn" disabled={!model.can_undo} title="Ctrl+Z" onClick={() => act('undo', { id: model.id })}>
+              <button type="button" className="btn" disabled={!model.can_undo} title={keys('Ctrl+Z')} onClick={() => act('undo', { id: model.id })}>
                 Undo
               </button>
-              <button type="button" className="btn" disabled={!model.can_redo} title="Ctrl+Y" onClick={() => act('redo', { id: model.id })}>
+              <button type="button" className="btn" disabled={!model.can_redo} title={keys('Ctrl+Y')} onClick={() => act('redo', { id: model.id })}>
                 Redo
               </button>
-              <button type="button" className="btn primary" disabled={estimating !== null} title="Ctrl+Enter" onClick={estimate}>
+              <button type="button" className="btn primary" disabled={estimating !== null} title={keys('Ctrl+Enter')} onClick={estimate}>
                 Estimate
               </button>
             </>
@@ -387,10 +402,10 @@ function DataActions() {
     <>
       {state.data && (
         <>
-          <button type="button" className="btn" disabled={!state.can_undo_data} title="Ctrl+Z" onClick={() => act('undo_data')}>
+          <button type="button" className="btn" disabled={!state.can_undo_data} title={keys('Ctrl+Z')} onClick={() => act('undo_data')}>
             Undo
           </button>
-          <button type="button" className="btn" disabled={!state.can_redo_data} title="Ctrl+Y" onClick={() => act('redo_data')}>
+          <button type="button" className="btn" disabled={!state.can_redo_data} title={keys('Ctrl+Y')} onClick={() => act('redo_data')}>
             Redo
           </button>
         </>
@@ -445,9 +460,9 @@ function ProjectMenu({ onNew, onOpen, onExample, onSave, onSaveAs }: { onNew: ()
             else if (e.key === 'Tab') setOpen(false);
           }}
         >
-          {items.map(([label, keys, f]) => (
+          {items.map(([label, shown, f]) => (
             <button key={label} type="button" role="menuitem" tabIndex={-1} onClick={() => (close(), f())}>
-              {label} <kbd>{keys}</kbd>
+              {label} <kbd>{keys(shown)}</kbd>
             </button>
           ))}
         </div>
