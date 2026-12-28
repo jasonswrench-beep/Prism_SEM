@@ -225,6 +225,7 @@ fn exports_are_what_they_say() {
     std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut body).unwrap();
     assert!(body.contains("Table 2") && !body.contains("Table 3") && body.contains("Figure 1") && body.contains("December 26, 2026"));
     assert!(zip.by_name("word/media/figure1.png").is_ok());
+    assert!(body.contains("Structural equation modeling report") && !body.contains("Untitled"));
     let c = app.go("copy", json!({ "ids": [1], "tables": ["regressions"], "paragraph": true }));
     assert!(c["html"].as_str().unwrap().contains("<b>Table 1</b>") && c["text"].as_str().unwrap().contains("verbal ~ visual\t"));
     std::fs::remove_dir_all(dir).ok();
@@ -513,13 +514,57 @@ fn recovered_work_does_not_replace_a_file_saved_since() {
 }
 
 #[test]
+fn a_name_in_other_capitals_is_not_in_the_data() {
+    let app = with_model();
+    app.go("set_text", json!({ "id": 1, "text": "visual =~ w1 + W2 + w3 + z9" }));
+    assert_eq!(problems(&app.go("check", json!({ "id": 1 })))[0], "W2 and z9 are not in the data. Capital letters count: the data have w2");
+}
+
+#[test]
+fn a_workbook_says_which_sheets_it_has_before_it_is_opened() {
+    let dir = folder("sheets");
+    let write = |name: &str, sheets: &[(&str, &str)]| {
+        use std::io::Write;
+        let path = dir.join(name);
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let mut part = |name: &str, body: String| {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        };
+        let (main, rel) = ("http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+        let each = |f: &dyn Fn(usize, &str) -> String| sheets.iter().enumerate().map(|(k, (n, _))| f(k + 1, n)).collect::<String>();
+        part("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>".into());
+        part("_rels/.rels", format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"{rel}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"));
+        part("xl/workbook.xml", format!("<workbook xmlns=\"{main}\" xmlns:r=\"{rel}\"><sheets>{}</sheets></workbook>", each(&|k, n| format!("<sheet name=\"{n}\" sheetId=\"{k}\" r:id=\"r{k}\"/>"))));
+        part("xl/_rels/workbook.xml.rels", format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>", each(&|k, _| format!("<Relationship Id=\"r{k}\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet{k}.xml\"/>"))));
+        for (k, (_, column)) in sheets.iter().enumerate() {
+            let rows = if column.is_empty() { String::new() } else { format!("<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>{column}</t></is></c></row><row r=\"2\"><c r=\"A2\"><v>1</v></c></row><row r=\"3\"><c r=\"A3\"><v>2</v></c></row>") };
+            part(&format!("xl/worksheets/sheet{}.xml", k + 1), format!("<worksheet xmlns=\"{main}\"><sheetData>{rows}</sheetData></worksheet>"));
+        }
+        zip.finish().unwrap();
+        path
+    };
+    let app = with_model();
+    let two = write("two.xlsx", &[("Wave 1", "a"), ("Wave 2", "b")]);
+    assert_eq!(app.go("sheets", json!({ "path": two })), json!(["Wave 1", "Wave 2"]));
+    // Asking changes nothing.
+    assert_eq!(app.go("state", json!({}))["state"]["data"]["source"], "factors.csv");
+    let v = app.go("open_data", json!({ "path": two, "sheet": "Wave 2" }));
+    assert_eq!((v["state"]["data"]["sheet"].as_str(), v["state"]["data"]["variables"][0]["name"].as_str()), (Some("Wave 2"), Some("b")));
+    // Undo goes back to what was there, not to a sheet that was never chosen.
+    assert_eq!(app.go("undo_data", json!({}))["state"]["data"]["source"], "factors.csv");
+    assert_eq!(app.go("sheets", json!({ "path": write("cover.xlsx", &[("Cover", ""), ("Data 1", "b")]) })), json!(["Cover", "Data 1"]));
+    assert_eq!(app.go("sheets", json!({ "path": write("one.xlsx", &[("Only", "a")]) })), json!([]));
+    assert_eq!(app.go("sheets", json!({ "path": reference("factors.csv") })), json!([]));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn replaced_data_can_be_brought_back() {
     let app = with_model();
     app.go("estimate", json!({ "id": 1 }));
     let v = app.go("open_data", json!({ "path": reference("growth.csv") }));
     assert_eq!((status(&v), v["state"]["can_undo_data"].as_bool()), ("stale", Some(true)));
-    // Reading another sheet of the same file doesn't put its first sheet in the way.
-    app.go("open_data", json!({ "path": reference("growth.csv"), "again": true }));
     let v = app.go("undo_data", json!({}));
     assert_eq!((status(&v), v["state"]["data"]["source"].as_str()), ("current", Some("factors.csv")));
     assert_eq!((v["state"]["can_undo_data"].as_bool(), v["state"]["can_redo_data"].as_bool()), (Some(false), Some(true)));

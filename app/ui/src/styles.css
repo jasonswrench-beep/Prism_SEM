@@ -1287,6 +1287,10 @@ details p {
   padding: 4px 6px;
   font-size: 13px;
 }
+/* Beside the diagram a long path goes on to a second line, so that the last column stays in sight. */
+.tabled.brief .apa tbody :is(th, .w) {
+  white-space: normal;
+}
 
 /* Groups, invariance and the model builder */
 .row.bottom {

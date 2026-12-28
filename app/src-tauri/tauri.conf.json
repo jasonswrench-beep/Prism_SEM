@@ -26,7 +26,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "Prism SEM contributors",
+    "publisher": "Jason Wrench",
     "copyright": "Copyright 2026 Prism SEM contributors. Apache License 2.0.",
     "category": "Education",
     "shortDescription": "Structural equation modeling by diagram or syntax",
@@ -44,6 +44,7 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "installerHooks": "installer-hooks.nsh",
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
         "startMenuFolder": "PrismOpenResearch"

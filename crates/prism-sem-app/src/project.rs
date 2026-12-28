@@ -123,6 +123,13 @@ impl Loaded {
     }
 
     /// The variables a model may use.
+    pub fn names(&self) -> Vec<String> {
+        match &*self.data {
+            Data::Cases { dataset } => dataset.variables.iter().map(|v| v.name.clone()).collect(),
+            Data::Matrix { matrix } => matrix.variables.clone(),
+        }
+    }
+
     pub fn numeric(&self) -> Vec<String> {
         match &*self.data {
             Data::Cases { dataset } => dataset.variables.iter().zip(dataset.columns.iter()).filter(|(_, c)| matches!(c, Column::Numeric(_))).map(|(v, _)| v.name.clone()).collect(),

@@ -505,10 +505,15 @@ pub fn check(m: &Model, data: Option<&Loaded>) -> Value {
     if let (Some(d), true) = (data, fine) {
         let usable = d.numeric();
         let observed = || m.diagram.nodes.iter().filter(|n| n.kind == NodeKind::Observed && !m.loose.iter().any(|l| l.name == n.name)).map(|n| n.name.clone());
-        let unknown: Vec<String> = observed().filter(|n| !d.has(n)).collect();
-        let words: Vec<String> = observed().filter(|n| d.has(n) && !usable.contains(n)).collect();
+        let names = d.names();
+        let (words, unknown): (Vec<String>, Vec<String>) = observed().filter(|n| !usable.contains(n)).partition(|n| names.contains(n));
         if !unknown.is_empty() {
-            say("variables", "problem", format!("{} {} not in the data", apa::series(&unknown), if unknown.len() == 1 { "is" } else { "are" }));
+            let mut text = format!("{} {} not in the data", apa::series(&unknown), if unknown.len() == 1 { "is" } else { "are" });
+            let meant: Vec<String> = unknown.iter().filter_map(|n| names.iter().find(|v| v.eq_ignore_ascii_case(n)).cloned()).collect();
+            if !meant.is_empty() {
+                text += &format!(". Capital letters count: the data have {}", apa::series(&meant));
+            }
+            say("variables", "problem", text);
         }
         if !words.is_empty() {
             say("variables", "problem", format!("{} {} text, not numbers", apa::series(&words), if words.len() == 1 { "holds" } else { "hold" }));

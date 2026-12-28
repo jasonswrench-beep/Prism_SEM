@@ -30,7 +30,7 @@ export function ReportSection({ result }: { result: Result }) {
   const [compare, setCompare] = useState(true);
   const flip = <T,>(list: T[], x: T) => (list.includes(x) ? list.filter((y) => y !== x) : [...list, x]);
   const save = async () => {
-    const path = await pickToSave([{ name: 'Word document', extensions: ['docx'] }], 'Save the report', `${state.name} report`, askPath);
+    const path = await pickToSave([{ name: 'Word document', extensions: ['docx'] }], 'Save the report', state.path ? `${state.name} report` : 'Structural equation modeling report', askPath);
     if (!path) return;
     try {
       // Which tables a part holds is known from each model's own results.

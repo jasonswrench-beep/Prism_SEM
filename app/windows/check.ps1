@@ -9,6 +9,7 @@ $p = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
 if ($p.ExitCode) { throw "The installer ended with $($p.ExitCode)." }
 $entry = Entry
 if (-not $entry) { throw 'Prism SEM is not in the list of installed programs.' }
+if ($entry.Publisher -ne 'Jason Wrench') { throw "The list of installed programs names another publisher: $($entry.Publisher)" }
 $folder = $entry.InstallLocation.Trim('"')
 $exe = Get-ChildItem $folder -Filter *.exe | Where-Object Name -ne 'uninstall.exe' | Select-Object -First 1
 "Installed $($entry.DisplayName) $($entry.DisplayVersion) in $folder"
