@@ -4,7 +4,7 @@
 
 Draw and test structural equation models.
 
-**[Download Prism SEM for Windows](https://github.com/jasonswrench-beep/Prism_SEM/releases/latest)**
+**[Download Prism SEM for Windows or Mac](https://github.com/jasonswrench-beep/Prism_SEM/releases/latest)**
 
 This repository holds the engine, which reads data and fits models, and the desktop app around it.
 
