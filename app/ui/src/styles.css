@@ -930,6 +930,12 @@ progress {
 .canvasfoot .btn {
   padding: 4px 10px;
 }
+/* The same width for every percentage from 20% to 300%. If it changed with the digits, it could wrap the hint beside it,
+   which changes the room for the diagram, which changes the percentage: the diagram would flicker between two sizes. */
+.canvasfoot .percent {
+  flex: none;
+  width: 64px;
+}
 .paper {
   fill: transparent;
 }

@@ -250,7 +250,7 @@ export function Canvas({ tool, hint, selected, assumed, variables, onSelect, onC
         <button type="button" className="btn" aria-label="Smaller" onClick={() => zoomBy(1 / 1.2)}>
           −
         </button>
-        <button type="button" className="btn" title="Show the whole diagram" onClick={() => (setZoom(null), setRefit((k) => k + 1))}>
+        <button type="button" className="btn percent" title="Show the whole diagram" onClick={() => (setZoom(null), setRefit((k) => k + 1))}>
           {Math.round(scale * 100)}%
         </button>
         <button type="button" className="btn" aria-label="Larger" onClick={() => zoomBy(1.2)}>
